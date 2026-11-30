@@ -990,11 +990,17 @@ func (h *Handler) buildCodedErrorResponse(requestID string, statusCode int, code
 }
 
 // buildProxyErrorResponse maps a proxy failure to a 500, tagging network-level
-// failures so the server can retry on a forager that can reach the target.
+// failures so the server can retry on a forager that can reach the target, and
+// refusals and oversized replies so the server can explain them to the caller.
 func (h *Handler) buildProxyErrorResponse(requestID string, err error) []byte {
 	code := ""
-	if errors.Is(err, proxy.ErrUpstreamUnreachable) {
+	switch {
+	case errors.Is(err, proxy.ErrUpstreamUnreachable):
 		code = proxy.ErrCodeUpstreamUnreachable
+	case errors.Is(err, proxy.ErrRequestRefused):
+		code = proxy.ErrCodeRequestRefused
+	case errors.Is(err, proxy.ErrResponseTooLarge):
+		code = proxy.ErrCodeResponseTooLarge
 	}
 	return h.buildCodedErrorResponse(requestID, 500, code, err.Error())
 }

@@ -167,7 +167,7 @@ func configureDatasource(logger *slog.Logger, registry *proxy.Registry, secretsM
 	case "postgresql", "mysql", "mssql", "clickhouse", "oracle":
 		proxyType = "db-proxy"
 		p = proxydb.New(ds.Type, logger.With("datasource", ds.Name))
-	case "http", "prometheus":
+	case "http", "prometheus", "argocd", "rabbitmq":
 		proxyType = "http-proxy"
 		if ds.Credentials != nil {
 			if v, ok := ds.Credentials["auth_type"]; ok {

@@ -33,6 +33,22 @@ datasources:
       auth_type: bearer
       bearer_token: sk-...
 
+  # Read-only: only GET/HEAD reach these (see proxy-modules.md)
+  - name: argocd-prod
+    type: argocd
+    url: https://argocd.internal
+    credentials:
+      auth_type: bearer
+      bearer_token: <argocd api token>
+
+  - name: rabbit-prod
+    type: rabbitmq
+    url: http://rabbit.internal:15672
+    credentials:
+      auth_type: basic
+      username: monitor
+      password: pass
+
 # Cloud secret provider configs (optional)
 aws:
   region: us-east-1

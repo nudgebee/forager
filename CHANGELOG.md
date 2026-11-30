@@ -20,6 +20,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Local datasource types `argocd` and `rabbitmq` on the http proxy, so Argo CD and the
+  RabbitMQ management API on a private network can be reached with no Kubernetes agent.
+  They are read-only, and forager enforces that itself:
+  - only `GET` and `HEAD` are sent;
+  - for Argo CD, `stream` paths and `refresh` / `follow` query parameters are refused,
+    checked after decoding;
+  - replies are capped at 8 MiB;
+  - a pushed `probe` must pass the same rule, or the datasource fails to configure.
+
+  Each type has a health check that needs a working credential: RabbitMQ
+  `GET /api/whoami`, Argo CD `GET /api/v1/session/userinfo` with `loggedIn: true`.
+  Refused requests and oversized replies carry `error_code` `request_refused` and
+  `response_too_large`.
+
 - Content pack `linux-inventory-v3.yaml`: v2 plus `cpu-arch`, `cpu-flags` and `processes`
   (process names and boolean or numeric JVM `-XX:` flags, filtered on the host). It is a
   release asset; installers still fetch v2, so sign it and place it in `pack_dir` to use it.
