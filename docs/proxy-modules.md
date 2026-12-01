@@ -141,6 +141,12 @@ Forwards JSON-RPC requests to MCP (Model Context Protocol) servers. Supports thr
 - Replies framed as SSE are unwrapped to the JSON-RPC payload
 - Redirects are followed only to the same scheme, host and port as the request that started them (the MCP `url`, or the OAuth token URL), or to that server's `https://` upgrade (same port, or 80 to 443), because every request carries the datasource's credentials; a redirect to another host or port, or a downgrade to `http://`, fails the request
 
+### Connection test (http/sse)
+
+When Nudgebee sends `connection_test: true`, the pre-save test makes the `initialize` handshake within 15 s and ends the session it opened. It fails when the server cannot be reached, answers 401/403 (`bad_credentials`), answers 5xx, or replies with something that is not a JSON-RPC result. A server that refuses `initialize` another way (a 4xx, or a JSON-RPC error) is asked for `tools/list` instead, because requests to such a server are sent without a session.
+
+The result carries `checked`: false when no request was made (not asked for, or a stdio server, which is not started for a test), and when a 401/403 proves nothing because the credentials are kept on the agent (`credential_source: local`).
+
 ### stdio transport details
 
 - Lazy-starts the subprocess on first request

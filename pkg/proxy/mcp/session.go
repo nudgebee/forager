@@ -154,13 +154,9 @@ func (p *Proxy) dropSession(key, sessionID string) {
 	p.sessionMu.Unlock()
 }
 
-// initializeSession performs the MCP initialize handshake and returns the
-// server-assigned Mcp-Session-Id. sessionless is true only when the server
-// answered definitively without one (success with no id, or a 4xx refusing
-// initialize); transport errors and 5xx are not, so a blip can't disable
-// sessions for a server that needs them.
-func (p *Proxy) initializeSession(ctx context.Context) (id string, sessionless bool, err error) {
-	initBody, _ := json.Marshal(map[string]any{
+// initializeBody is the JSON-RPC request that opens the MCP handshake.
+func initializeBody() []byte {
+	body, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      0,
 		"method":  "initialize",
@@ -170,7 +166,16 @@ func (p *Proxy) initializeSession(ctx context.Context) (id string, sessionless b
 			"clientInfo":      map[string]any{"name": "forager", "version": "1.0.0"},
 		},
 	})
-	resp, err := p.post(ctx, initBody, "")
+	return body
+}
+
+// initializeSession performs the MCP initialize handshake and returns the
+// server-assigned Mcp-Session-Id. sessionless is true only when the server
+// answered definitively without one (success with no id, or a 4xx refusing
+// initialize); transport errors and 5xx are not, so a blip can't disable
+// sessions for a server that needs them.
+func (p *Proxy) initializeSession(ctx context.Context) (id string, sessionless bool, err error) {
+	resp, err := p.post(ctx, initializeBody(), "")
 	if err != nil {
 		return "", false, fmt.Errorf("initialize: %w", err)
 	}
