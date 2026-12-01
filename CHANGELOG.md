@@ -7,7 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- SSH host key algorithms are pinned to the key types known_hosts (or `host_key`) holds for
+  the host. A known_hosts with only a host's ed25519 key, as OpenSSH writes it, no longer
+  fails as a key mismatch because x/crypto negotiated ECDSA.
+- Discovery: `pack_public_key` is optional. When it is set, packs must verify exactly as
+  before; when it is not, packs in `pack_dir` load unsigned (still parsed and validated:
+  positive version, kind, collectors, declared version matching the request and file name)
+  and a warning is logged once. A request still cannot carry a pack. `discovery_inventory`
+  is advertised whenever SSH credentials are configured, and health no longer lists
+  `pack_public_key` as missing. `inventory --pack-key` is optional to match.
+
 ### Added
+
+- Local datasource types `argocd` and `rabbitmq` on the http proxy, so Argo CD and the
+  RabbitMQ management API on a private network can be reached with no Kubernetes agent.
+  They are read-only, and forager enforces that itself:
+  - only `GET` and `HEAD` are sent;
+  - for Argo CD, `stream` paths and `refresh` / `follow` query parameters are refused,
+    checked after decoding;
+  - replies are capped at 8 MiB;
+  - a pushed `probe` must pass the same rule, or the datasource fails to configure.
+
+  Each type has a health check that needs a working credential: RabbitMQ
+  `GET /api/whoami`, Argo CD `GET /api/v1/session/userinfo` with `loggedIn: true`.
+  Refused requests and oversized replies carry `error_code` `request_refused` and
+  `response_too_large`.
+
+- Content pack `linux-inventory-v3.yaml`: v2 plus `cpu-arch`, `cpu-flags` and `processes`
+  (process names and boolean or numeric JVM `-XX:` flags, filtered on the host). It is a
+  release asset; installers still fetch v2, so sign it and place it in `pack_dir` to use it.
+- Datasource metadata is reported again after a config push, not only when the agent
+  connects, so the server sees a pushed discovery datasource's scope (and sweeps it)
+  without waiting for a reconnect.
+- `install.sh` and `install-macos.sh` set up VM discovery on a new install: the primary
+  interface's subnet (narrowed to the host's /24 when wider than /22), an ed25519 key for
+  the agent, the example content pack, and a `discovery` datasource with
+  `host_key_policy: accept-new` (`ssh_access` only when `NB_SIGNING_PUBLIC_KEY` is set).
+  They print the key and the `ssh-copy-id` command for each VM. Upgrades leave the config
+  alone. Settings: `NB_DISCOVERY=false`, `NB_DISCOVERY_CIDR` (at most a /22),
+  `NB_SSH_USER`, `NB_DISCOVERY_NAME`, `NB_PACK_URL`; `NB_PREFIX` and `NB_CONFIG_ONLY` for
+  testing the config generation without root.
+- `host_key_policy` for the discovery and ssh proxies (and the `ssh_access` sibling):
+  `strict` (default, as before) or `accept-new`, which records the key of a host
+  `known_hosts_file` / `known_hosts` has no entry for (creating the file 0600 if missing)
+  and still refuses a changed key. known_hosts is re-read when it changes, so learned or
+  added keys need no restart. Settable from local YAML (`discovery.host_key_policy`; for an
+  ssh datasource, `known_hosts` and `host_key_policy`) and `inventory --host-key-policy`.
+  Server-pushed config cannot set it: `accept-new` writes to `known_hosts_file`, so it stays
+  an operator decision on the host.
 - `http-proxy` credential probes can be a POST with a fixed JSON `body` (`probe.method`,
   `probe.body`), for providers whose credential check is a POST, such as Dynatrace's
   DQL `query:verify`. A probe without a method is a GET, as before. A JSON body that does
@@ -44,6 +92,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   canonical-JSON normalization, and signature envelope verification.
 
 ### Changed
+- Container image now builds and runs on Red Hat UBI 9 (`ubi9/go-toolset` builder with the
+  official Go toolchain, `ubi9-minimal` runtime) instead of `golang`/`debian`, to meet Red Hat
+  chart certification. The runtime user stays uid/gid 999, so existing `/data` volumes keep
+  working; `USER` is now numeric.
 - A request without `datasource_id` now fails with `ambiguous_datasource`
   when more than one `http-proxy` datasource exists, instead of going to an
   arbitrary one.
@@ -55,6 +107,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at the top level, per-job escalation only where needed.
 
 ### Fixed
+- `mcp-proxy` no longer sends a datasource's credentials to another server: it follows a
+  redirect only within the origin of the request that started it (or to that server's
+  `https://` upgrade), where before a redirect to any host kept custom headers such as
+  `X-API-Key`. A redirect that downgrades to `http://` or changes host or port now fails. It also gets the HTTP proxy's cloud
+  metadata guard: it never connects to a metadata address, and refuses a `url` or
+  `oauth_token_url` that names one.
 - The agent's WebSocket connection to NudgeBee now masks its frames with a cryptographically
   random key (`gorilla/websocket` bumped past v1.5.3, GO-2026-6278). No tagged release carries
   the fix yet, so the module is pinned to the fixing commit.

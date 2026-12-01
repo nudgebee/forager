@@ -45,6 +45,30 @@ In local YAML, `tls_skip_verify`, `follow_redirects` and `max_response_bytes` ar
 
 `type: prometheus` uses this proxy. Its health check requires a 2xx from `/-/ready`, falling back to `/api/v1/status/buildinfo` for Prometheus-compatible stores (Mimir, VictoriaMetrics, Thanos). A 404 or 401 from a wrong host or reverse proxy is reported as an error. Other `http` datasources keep the looser check (any status below 500).
 
+### Argo CD and RabbitMQ datasources (read-only)
+
+`type: argocd` (the Argo CD API server) and `type: rabbitmq` (the RabbitMQ management API, usually port 15672) use this proxy and are **read-only**. The credential stays on this machine and may be an admin token Nudgebee cannot narrow, so forager enforces the rule itself, whoever sends the request:
+
+- Only `GET` and `HEAD` are sent. Any other method is refused before anything reaches the upstream. There is no setting to allow writes.
+- For `argocd`, forager also refuses:
+  - a path with a `stream` segment, because stream endpoints never end;
+  - a `refresh` query parameter, because an application GET with `refresh` starts a reconcile;
+  - a `follow` query parameter, because log endpoints with `follow=true` never end.
+
+  Path and query are checked after decoding, so `%72efresh` is refused like `refresh`. A query string that doesn't parse is refused.
+- `follow_redirects` re-applies these checks to every redirect target.
+- A pushed `probe` is held to the same rule. A probe that would be refused, such as a `POST` or a stream path, fails the configure.
+- The `vm_service_map` action is refused.
+- `max_response_bytes` defaults to 8 MiB and can only be set lower. Base64-encoded, 8 MiB stays under what the relay carries. Narrow large reads with Argo CD's `fields=` parameter, or RabbitMQ's `columns=` and paging.
+
+A refused request fails with `error_code: request_refused`. A reply over the limit fails with `error_code: response_too_large`. Neither is worth retrying on another forager.
+
+Health checks need the credential to work:
+- **RabbitMQ:** `GET /api/whoami` must answer 2xx.
+- **Argo CD:** `GET /api/v1/session/userinfo` must answer 2xx with `"loggedIn": true`. That endpoint needs no RBAC permission, so a read-only token passes. It answers 200 with `"loggedIn": false` for a token it doesn't accept, which reads unhealthy.
+
+The rule is tied to the datasource type, not to the credential. If the same Argo CD token is also reachable another way, for example a secret-manager entry under an allowlisted `secret_ref` prefix used by a plain `http` integration, that path has no method rule. Keep such tokens out of the allowlist.
+
 ### Customer-run metrics store
 
 For VM metrics the customer runs the store and the agents write to it directly. The forager only carries queries:
@@ -115,6 +139,7 @@ Forwards JSON-RPC requests to MCP (Model Context Protocol) servers. Supports thr
 - Sessions close after 30 min idle (each use extends it) and on proxy close, via a best-effort HTTP `DELETE`
 - A `404` for a sent session (server restarted or expired it) re-initializes and retries once
 - Replies framed as SSE are unwrapped to the JSON-RPC payload
+- Redirects are followed only to the same scheme, host and port as the request that started them (the MCP `url`, or the OAuth token URL), or to that server's `https://` upgrade (same port, or 80 to 443), because every request carries the datasource's credentials; a redirect to another host or port, or a downgrade to `http://`, fails the request
 
 ### stdio transport details
 
