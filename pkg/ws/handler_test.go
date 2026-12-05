@@ -924,6 +924,41 @@ func TestHandler_DatasourceNotFound_ErrorCode(t *testing.T) {
 	}
 }
 
+func TestHandler_ReadOnlyDatasource_ErrorCodes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(make([]byte, 2000))
+	}))
+	defer srv.Close()
+
+	h := newTestHandler(t)
+	p := httpproxy.New(testLogger())
+	if err := p.Configure(map[string]any{"base_url": srv.URL, "datasource_type": "argocd", "max_response_bytes": 1000}, nil); err != nil {
+		t.Fatal(err)
+	}
+	h.registry.Register("local:argocd-prod", proxy.DatasourceEntry{ID: "local:argocd-prod", Type: "argocd", ProxyType: "http-proxy"}, p)
+
+	tests := []struct {
+		name, method, url, code string
+	}{
+		{"write refused", "POST", "/api/v1/applications/a/sync", proxy.ErrCodeRequestRefused},
+		{"reply too large", "GET", "/api/v1/applications", proxy.ErrCodeResponseTooLarge},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := `{"request_id":"r","datasource_id":"local:argocd-prod","action":"http_request","method":"` + tt.method + `","url":"` + tt.url + `"}`
+			resp, err := h.HandleMessage(context.Background(), []byte(msg))
+			if err != nil {
+				t.Fatalf("HandleMessage: %v", err)
+			}
+			var r proxy.ActionResponse
+			_ = json.Unmarshal(resp, &r)
+			if r.StatusCode != 500 || r.ErrorCode != tt.code {
+				t.Fatalf("got status=%d code=%q data=%s", r.StatusCode, r.ErrorCode, r.Data)
+			}
+		})
+	}
+}
+
 func TestHandler_LegacyHTTP_AmbiguousDatasource(t *testing.T) {
 	h := newTestHandler(t)
 	h.registry.Register("a", proxy.DatasourceEntry{ID: "a", ProxyType: "http-proxy"}, &fakeProxy{proxyType: "http-proxy"})
@@ -1167,5 +1202,18 @@ func TestHandler_SecretRefRefusalWithoutList(t *testing.T) {
 		`"credential_source":"aws_sm","credential_ref":"arn:aws:secretsmanager:eu:1:secret:x"}]}`)
 	if ack.Datasources[0].ErrorCode != errCodeSecretRefDenied || !strings.Contains(ack.Datasources[0].Error, "no secret_ref_allowlist is set") {
 		t.Fatalf("got %+v", ack)
+	}
+}
+
+// A server push cannot turn on accept-new: that policy writes to
+// known_hosts_file, whose path the push would otherwise choose.
+func TestStripLocalOnlyConfigDropsHostKeyPolicy(t *testing.T) {
+	cfg := map[string]any{"host_key_policy": "accept-new", "known_hosts_file": "/tmp/kh", "port": 22}
+	stripLocalOnlyConfig(cfg)
+	if _, ok := cfg["host_key_policy"]; ok {
+		t.Fatalf("host_key_policy survived a push: %v", cfg)
+	}
+	if cfg["known_hosts_file"] != "/tmp/kh" || cfg["port"] != 22 {
+		t.Fatalf("other keys must be kept: %v", cfg)
 	}
 }

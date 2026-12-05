@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"nudgebee/forager/pkg/proxy"
+	"nudgebee/forager/pkg/proxy/netguard"
 )
 
 // Proxy is a generic HTTP reverse proxy for any HTTP-based datasource.
@@ -81,7 +82,7 @@ func (p *Proxy) Configure(config map[string]any, creds map[string]string) error 
 	if baseParsed.Hostname() == "" {
 		return fmt.Errorf("base_url must specify a host")
 	}
-	if err := refuseMetadataHost(baseParsed.Hostname()); err != nil {
+	if err := netguard.RefuseMetadataHost(baseParsed.Hostname()); err != nil {
 		return fmt.Errorf("invalid base_url: %w", err)
 	}
 
@@ -134,6 +135,17 @@ func (p *Proxy) Configure(config map[string]any, creds map[string]string) error 
 			maxRespBytes = int64(v)
 		}
 	}
+	readOnly := isReadOnlyType(dsType)
+	if readOnly && maxRespBytes > readOnlyMaxResponseBytes {
+		maxRespBytes = readOnlyMaxResponseBytes
+	}
+	// A probe is sent with the datasource's credential on every health check,
+	// so it is held to the same read-only rule as a request.
+	if readOnly && probe != nil {
+		if err := checkReadOnlyRequest(dsType, "", probe.Method, probe.Path); err != nil {
+			return fmt.Errorf("probe: %w", err)
+		}
+	}
 
 	var checkRedirect func(req *http.Request, via []*http.Request) error
 	if !followRedirects {
@@ -145,47 +157,29 @@ func (p *Proxy) Configure(config map[string]any, creds map[string]string) error 
 			if len(via) >= 10 {
 				return fmt.Errorf("stopped after 10 redirects")
 			}
-			reqPort := effectivePort(req.URL)
-			basePort := effectivePort(baseParsed)
+			reqPort := netguard.EffectivePort(req.URL)
+			basePort := netguard.EffectivePort(baseParsed)
 			reqHost := strings.TrimSuffix(req.URL.Hostname(), ".")
 			baseHost := strings.TrimSuffix(baseParsed.Hostname(), ".")
 			if !strings.EqualFold(req.URL.Scheme, baseParsed.Scheme) || !strings.EqualFold(reqHost, baseHost) || reqPort != basePort {
 				return fmt.Errorf("cross-origin redirect to %q not permitted", req.URL.Redacted())
 			}
+			if readOnly {
+				return checkReadOnlyRequest(dsType, "", req.Method, req.URL.RequestURI())
+			}
 			return nil
 		}
 	}
 
-	var transport *http.Transport
-	if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok {
-		transport = defaultTransport.Clone()
-	} else {
-		transport = &http.Transport{
-			Proxy:                 http.ProxyFromEnvironment,
-			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          100,
-			IdleConnTimeout:       90 * time.Second,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ExpectContinueTimeout: 1 * time.Second,
-		}
-	}
+	// Every connection is checked on its resolved address: never a cloud
+	// instance-metadata endpoint, whatever base_url says.
+	transport := netguard.NewTransport()
 	if transport.TLSClientConfig == nil {
 		transport.TLSClientConfig = &tls.Config{}
 	} else {
 		transport.TLSClientConfig = transport.TLSClientConfig.Clone()
 	}
 	transport.TLSClientConfig.InsecureSkipVerify = skipVerify // nolint:gosec
-	// Every connection is checked on its resolved address: never a cloud
-	// instance-metadata endpoint, whatever base_url says.
-	transport.DialContext = (&net.Dialer{
-		Timeout:   30 * time.Second,
-		KeepAlive: 30 * time.Second,
-		Control:   refuseMetadataDial,
-	}).DialContext
-	// HTTPS must dial through DialContext too: a DialTLSContext (or legacy
-	// DialTLS) cloned from the default transport would bypass the guard.
-	transport.DialTLSContext = nil
-	transport.DialTLS = nil //nolint:staticcheck // cleared on purpose, see above
 	transport.TLSClientConfig.ServerName = baseParsed.Hostname()
 	if err := applyTLSMaterial(transport.TLSClientConfig, creds); err != nil {
 		return err
@@ -298,10 +292,17 @@ func (p *Proxy) HandleRequest(ctx context.Context, req *proxy.ActionRequest) (*p
 	creds := p.creds
 	client := p.client
 	maxRespBytes := p.maxRespBytes
+	dsType := p.dsType
 	p.mu.RUnlock()
 
 	if client == nil || baseParsed == nil {
 		return nil, fmt.Errorf("http proxy not configured")
+	}
+
+	if isReadOnlyType(dsType) {
+		if err := checkReadOnlyRequest(dsType, req.Action, req.Method, req.URL); err != nil {
+			return nil, err
+		}
 	}
 
 	if req.Action == ActionVMServiceMap {
@@ -326,6 +327,9 @@ func (p *Proxy) HandleRequest(ctx context.Context, req *proxy.ActionRequest) (*p
 	method := req.Method
 	if method == "" {
 		method = "GET"
+	}
+	if isReadOnlyType(dsType) {
+		method = strings.ToUpper(method) // the check above passed it as GET or HEAD
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
@@ -363,7 +367,7 @@ func (p *Proxy) HandleRequest(ctx context.Context, req *proxy.ActionRequest) (*p
 		return nil, fmt.Errorf("reading response: %w", err)
 	}
 	if int64(len(respBody)) > maxRespBytes {
-		return nil, fmt.Errorf("response exceeds max_response_bytes (%d)", maxRespBytes)
+		return nil, fmt.Errorf("%w (%d)", proxy.ErrResponseTooLarge, maxRespBytes)
 	}
 
 	// Build response in the same format as the K8s agent HTTPResponse
@@ -405,6 +409,10 @@ func (p *Proxy) HealthCheck(ctx context.Context) error {
 
 	if dsType == "prometheus" {
 		return p.prometheusHealthCheck(ctx, client, baseParsed, authType, creds)
+	}
+
+	if isReadOnlyType(dsType) {
+		return p.readOnlyTypeHealthCheck(ctx, client, dsType, authType, creds)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "GET", baseURL, nil)
@@ -573,24 +581,6 @@ func (p *Proxy) injectAuthWith(req *http.Request, authType string, creds map[str
 				}
 			}
 		}
-	}
-}
-
-func effectivePort(u *url.URL) string {
-	if u == nil {
-		return ""
-	}
-	port := u.Port()
-	if port != "" {
-		return port
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-		return "443"
-	case "http":
-		return "80"
-	default:
-		return ""
 	}
 }
 

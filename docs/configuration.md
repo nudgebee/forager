@@ -33,6 +33,22 @@ datasources:
       auth_type: bearer
       bearer_token: sk-...
 
+  # Read-only: only GET/HEAD reach these (see proxy-modules.md)
+  - name: argocd-prod
+    type: argocd
+    url: https://argocd.internal
+    credentials:
+      auth_type: bearer
+      bearer_token: <argocd api token>
+
+  - name: rabbit-prod
+    type: rabbitmq
+    url: http://rabbit.internal:15672
+    credentials:
+      auth_type: basic
+      username: monitor
+      password: pass
+
 # Cloud secret provider configs (optional)
 aws:
   region: us-east-1
@@ -220,9 +236,20 @@ the pre-save connection test, so a wrong key is refused before it is saved
 (`bad_credentials` on 401 or 403), and in the health report. A datasource
 without a probe keeps the previous checks.
 
+A probe is a GET unless it sets `method: POST` and a fixed `body` (at most
+4 KiB, sent as `application/json` unless its `headers` set a content type).
+Dynatrace uses this: its check is a DQL `query:verify`, which validates the
+token without running a query. A JSON body (the default content type) must be
+valid JSON, or the datasource is refused at configure time.
+
+The probe runs on every health report (every `health_check_interval_min`), not
+only before a save. A POST probe must therefore target an endpoint with no side
+effects: a validate or verify call, never one that writes data or runs billed
+work.
+
 ### Cloud metadata endpoints
 
-The HTTP proxy refuses to connect to link-local addresses (`169.254.0.0/16`,
+The HTTP and MCP proxies refuse to connect to link-local addresses (`169.254.0.0/16`,
 `fe80::/10`), AWS's `fd00:ec2::254`, Azure's `168.63.129.16` and Alibaba
 Cloud's `100.100.100.200`, checked on the resolved address of every
 connection. The forager's own cloud credentials are served from those
@@ -232,7 +259,8 @@ When `HTTP_PROXY`/`HTTPS_PROXY` is set, the outbound proxy resolves the target
 and the forager only sees the proxy's address. A `base_url` that names a
 metadata address or `metadata.google.internal` is still refused when the
 datasource is configured, but a name that only resolves to one is not: block
-those addresses on the outbound proxy too. The MCP proxy is not covered yet.
+those addresses on the outbound proxy too. For the MCP proxy the same check
+covers its `url` and `oauth_token_url`.
 
 ### Config sync acknowledgements
 
