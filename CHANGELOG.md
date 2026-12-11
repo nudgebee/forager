@@ -107,6 +107,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at the top level, per-job escalation only where needed.
 
 ### Fixed
+- MySQL query results return text, decimal and date values as text. The MySQL driver hands
+  them over as bytes, which were written to JSON as base64 (`"c2hvcA=="` instead of
+  `"shop"`). Binary column types (`BINARY`, `VARBINARY`, `BLOB`, `BIT`, ...) and values that
+  are not valid UTF-8 stay base64. PostgreSQL and MSSQL results were already text.
 - `mcp-proxy` no longer sends a datasource's credentials to another server: it follows a
   redirect only within the origin of the request that started it (or to that server's
   `https://` upgrade), where before a redirect to any host kept custom headers such as
