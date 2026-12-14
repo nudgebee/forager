@@ -167,6 +167,10 @@ $env:NB_ACCESS_SECRET = "..."
 iwr -useb https://github.com/nudgebee/forager/releases/latest/download/install.ps1 | iex
 ```
 
+Set `$env:NB_SIGNING_PUBLIC_KEY` as well to have the agent check the signature on
+every relay message. An upgrade leaves the existing config alone; if it has no
+key, the installer prints the line to add.
+
 ### Kubernetes (Helm)
 
 ```bash

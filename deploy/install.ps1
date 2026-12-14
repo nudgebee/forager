@@ -2,11 +2,13 @@
 # Usage (run from an Administrator PowerShell):
 #   $env:NB_ACCESS_KEY = "xxx"
 #   $env:NB_ACCESS_SECRET = "yyy"
+#   $env:NB_SIGNING_PUBLIC_KEY = "zzz"   # optional: check the signature on every relay message
 #   iwr -useb https://github.com/nudgebee/forager/releases/latest/download/install.ps1 | iex
 
 param(
     [string]$AccessKey = $env:NB_ACCESS_KEY,
     [string]$AccessSecret = $env:NB_ACCESS_SECRET,
+    [string]$SigningPublicKey = $env:NB_SIGNING_PUBLIC_KEY,
     [string]$RelayUrl = $(if ($env:NB_RELAY_URL) { $env:NB_RELAY_URL } else { "wss://relay.nudgebee.com/register" }),
     [string]$Version = $(if ($env:NB_VERSION) { $env:NB_VERSION } else { "latest" }),
     # Default downloads come from GitHub Releases. Mirror users can point
@@ -88,12 +90,16 @@ New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
 $configPath = Join-Path $ConfigDir "forager.yaml"
 if (-not (Test-Path $configPath)) {
     Write-Log "Writing config to $configPath..."
-    @"
+    $config = @"
 relay_url: $RelayUrl
 access_key: $AccessKey
 access_secret: $AccessSecret
 data_dir: $DataDir
-"@ | Set-Content -Path $configPath -Encoding UTF8
+"@
+    if ($SigningPublicKey) {
+        $config += "`nsigning_public_key: `"$SigningPublicKey`""
+    }
+    $config | Set-Content -Path $configPath -Encoding UTF8
 
     # Restrict config file permissions to Administrators only
     $acl = Get-Acl $configPath
@@ -105,6 +111,10 @@ data_dir: $DataDir
     Set-Acl -Path $configPath -AclObject $acl
 } else {
     Write-Warn "Config file already exists at $configPath, skipping (upgrade mode)"
+    if ($SigningPublicKey -and -not (Select-String -Path $configPath -Pattern '^signing_public_key' -Quiet)) {
+        Write-Warn "It has no signing_public_key, so this agent does not check message signatures. To turn that on, add this line to it, then run: Restart-Service $ServiceName"
+        Write-Warn "  signing_public_key: `"$SigningPublicKey`""
+    }
 }
 
 # Register Windows Service

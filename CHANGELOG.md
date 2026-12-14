@@ -107,6 +107,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at the top level, per-job escalation only where needed.
 
 ### Fixed
+- `install.ps1` writes `NB_SIGNING_PUBLIC_KEY` to the config as `signing_public_key`, as the
+  Linux and macOS installers do. Before, the key was ignored. On a machine installed earlier,
+  add the key to `forager.yaml`: an upgrade does not change the config, and the installer
+  prints the line to add.
 - `mcp-proxy` no longer sends a datasource's credentials to another server: it follows a
   redirect only within the origin of the request that started it (or to that server's
   `https://` upgrade), where before a redirect to any host kept custom headers such as
