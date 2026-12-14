@@ -13,6 +13,9 @@ data:
     {{- if .Values.forager.signingPublicKey }}
     signing_public_key: {{ .Values.forager.signingPublicKey | quote }}
     {{- end }}
+    {{- if .Values.forager.requireFullSignature }}
+    require_full_signature: true
+    {{- end }}
     {{- if .Values.forager.gcp }}
     gcp:
       {{- if .Values.forager.gcp.projectID }}

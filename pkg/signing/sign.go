@@ -178,6 +178,35 @@ func (s *Signer) Sign(msg []byte) ([]byte, error) {
 	return json.Marshal(raw)
 }
 
+// SignProxyMessage signs a message the way the relay does for this agent: Sign's
+// fields plus a full signature over the exact message.
+func (s *Signer) SignProxyMessage(msg []byte) ([]byte, error) {
+	signed, err := s.Sign(msg)
+	if err != nil {
+		return nil, err
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(signed, &raw); err != nil {
+		return nil, fmt.Errorf("sign: %w", err)
+	}
+	sig := fullSignature{
+		SignedPayload: string(msg),
+		SignedAt:      time.Now().UTC().Format(time.RFC3339),
+		Nonce:         uuid.NewString(),
+		KeyID:         s.keyID,
+	}
+	sig.Signature = base64.StdEncoding.EncodeToString(
+		ed25519.Sign(s.privateKey, fullSignatureMessage(kindProxy, sig.SignedAt, sig.Nonce, msg)))
+	fields, err := json.Marshal(sig)
+	if err != nil {
+		return nil, fmt.Errorf("sign: %w", err)
+	}
+	if err := json.Unmarshal(fields, &raw); err != nil {
+		return nil, fmt.Errorf("sign: %w", err)
+	}
+	return json.Marshal(raw)
+}
+
 // GenerateKeypair creates a new Ed25519 keypair and returns base64-encoded strings.
 func GenerateKeypair() (publicKeyB64, privateKeyB64 string, err error) {
 	pub, priv, err := ed25519.GenerateKey(nil)

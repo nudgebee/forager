@@ -38,6 +38,11 @@ type Config struct {
 	// here, switch the relay, then remove the old one.
 	SigningPublicKeys []SigningKey `mapstructure:"signing_public_keys"`
 
+	// RequireFullSignature refuses a relay message whose signature does not cover
+	// the whole message. Off by default: a relay that predates full signatures
+	// cannot send any command to a forager that requires them.
+	RequireFullSignature bool `mapstructure:"require_full_signature"`
+
 	// SecretRefAllowlist lists the secret-manager reference prefixes an
 	// http-proxy datasource pushed from Nudgebee may resolve (for example
 	// "arn:aws:secretsmanager:eu-west-1:123456789012:secret:nudgebee/").
@@ -211,6 +216,7 @@ func Load(configPath string) (*Config, error) {
 	_ = v.BindEnv("data_dir")
 	_ = v.BindEnv("health_check_interval_min")
 	_ = v.BindEnv("signing_public_key")
+	_ = v.BindEnv("require_full_signature")
 
 	// Cloud secret provider env vars (nested keys need explicit binding)
 	_ = v.BindEnv("aws.region")

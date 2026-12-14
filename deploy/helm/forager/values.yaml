@@ -33,6 +33,10 @@ forager:
   # render.
   encPrivateKey: ''
   signingPublicKey: ''
+  # Refuse relay messages whose signature does not cover the whole message.
+  # Needs signingPublicKey and a relay that sends full signatures (see
+  # docs/configuration.md).
+  requireFullSignature: false
 
 resources:
   limits:

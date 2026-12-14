@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Full message signatures: when the relay signs a whole message, the forager checks that
+  signature and runs only the signed copy. `require_full_signature`
+  (`NB_REQUIRE_FULL_SIGNATURE`, Helm `forager.requireFullSignature`) refuses every message
+  without one. Off by default, because an older relay does not send them; turn it on once
+  yours does. A message with a top-level action from an older relay now runs only from the
+  fields its signature covers.
 - Local datasource types `argocd` and `rabbitmq` on the http proxy, so Argo CD and the
   RabbitMQ management API on a private network can be reached with no Kubernetes agent.
   They are read-only, and forager enforces that itself:

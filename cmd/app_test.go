@@ -309,3 +309,27 @@ datasources:
 		t.Fatalf("a local argocd datasource must refuse writes, got %v", err)
 	}
 }
+
+// require_full_signature is read from the environment, and the forager does not
+// start with it on and no key to check signatures with.
+func TestNewApp_RequireFullSignature(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("generating key: %v", err)
+	}
+	cfgPath := filepath.Join(t.TempDir(), "forager.yaml")
+	cfg := fmt.Sprintf("access_key: k\naccess_secret: s\ndata_dir: %q\n", t.TempDir())
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+	logger := slog.New(slog.DiscardHandler)
+
+	t.Setenv("NB_REQUIRE_FULL_SIGNATURE", "true")
+	if _, err := newApp(cfgPath, logger); err == nil || !strings.Contains(err.Error(), "signing_public_key") {
+		t.Fatalf("err = %v; want one naming signing_public_key", err)
+	}
+	t.Setenv("NB_SIGNING_PUBLIC_KEY", base64.StdEncoding.EncodeToString(pub))
+	if _, err := newApp(cfgPath, logger); err != nil {
+		t.Fatalf("with a key: %v", err)
+	}
+}

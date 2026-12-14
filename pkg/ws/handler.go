@@ -182,17 +182,20 @@ func NewHandler(registry *proxy.Registry, credStore *secrets.CloudPushStore, sec
 	}
 }
 
+// messageEnvelope is what routing a message needs to know about it.
+type messageEnvelope struct {
+	Action       string `json:"action"`
+	RequestID    string `json:"request_id"`
+	DatasourceID string `json:"datasource_id"`
+	Body         struct {
+		ActionName string `json:"action_name"`
+	} `json:"body"`
+}
+
 // HandleMessage processes a single message from the relay server.
 // All requests use a unified format: {request_id, datasource_id, action, params, ...}
 func (h *Handler) HandleMessage(ctx context.Context, msg []byte) ([]byte, error) {
-	var envelope struct {
-		Action       string `json:"action"`
-		RequestID    string `json:"request_id"`
-		DatasourceID string `json:"datasource_id"`
-		Body         struct {
-			ActionName string `json:"action_name"`
-		} `json:"body"`
-	}
+	var envelope messageEnvelope
 	if err := json.Unmarshal(msg, &envelope); err != nil {
 		return nil, fmt.Errorf("unmarshal envelope: %w", err)
 	}
@@ -205,15 +208,19 @@ func (h *Handler) HandleMessage(ctx context.Context, msg []byte) ([]byte, error)
 
 	// Verify signature for actions that require it or whenever verification is enabled (defense in depth)
 	if h.verifier != nil && (signedActions[effectiveAction] || h.verifier.Enabled()) {
-		if err := h.verifier.Verify(msg); err != nil {
+		verified, err := h.verifier.VerifyMessage(msg)
+		if err != nil {
 			h.logger.Error("message signature verification failed",
 				"action", effectiveAction,
 				"request_id", envelope.RequestID,
 				"err", err,
 			)
-			if h.verifier.Enabled() {
-				return h.buildErrorResponse(envelope.RequestID, 403, "signature verification failed"), nil
-			}
+			return h.buildErrorResponse(envelope.RequestID, 403, "signature verification failed"), nil
+		}
+		// From here on only the verified message counts, not the one it came in.
+		msg, envelope = verified, messageEnvelope{}
+		if err := json.Unmarshal(msg, &envelope); err != nil {
+			return nil, fmt.Errorf("unmarshal verified envelope: %w", err)
 		}
 	}
 

@@ -35,6 +35,10 @@ type Verifier struct {
 	enabled bool
 	logger  *slog.Logger
 
+	// requireFull refuses messages without a full signature (see VerifyMessage).
+	requireFull   bool
+	warnUncovered sync.Once
+
 	// Replay prevention: track recently seen nonces.
 	seenNonces map[string]time.Time
 	nonceMu    sync.Mutex
@@ -170,6 +174,9 @@ func (v *Verifier) Enabled() bool {
 // The verifier also checks that the signed_payload content matches the
 // actual message fields to prevent payload substitution attacks.
 //
+// It says nothing about fields signed_payload leaves out; VerifyMessage decides
+// what may run.
+//
 // Returns nil if verification passes or is disabled (warn-only mode).
 func (v *Verifier) Verify(msg []byte) error {
 	if !v.enabled {
@@ -201,25 +208,9 @@ func (v *Verifier) Verify(msg []byte) error {
 		return fmt.Errorf("signature verification failed: missing nonce field")
 	}
 
-	// Check timestamp
-	signedAt, err := time.Parse(time.RFC3339, env.SignedAt)
-	if err != nil {
-		return fmt.Errorf("signature verification failed: invalid signed_at format: %w", err)
-	}
-	if absDuration(time.Since(signedAt)) > maxTimestampSkew {
-		return fmt.Errorf("signature verification failed: signed_at %s is outside allowed window (±%s)", env.SignedAt, maxTimestampSkew)
-	}
-
-	// Decode signature
-	sigBytes, err := base64.StdEncoding.DecodeString(env.Signature)
-	if err != nil {
-		return fmt.Errorf("signature verification failed: invalid signature encoding: %w", err)
-	}
-
-	// Verify Ed25519 signature over the signed_payload string with the key the
-	// message names, or with every key when it names none we have.
-	if !v.signatureValid(env.KeyID, []byte(env.SignedPayload), sigBytes) {
-		return fmt.Errorf("signature verification failed: invalid signature")
+	// Verify the Ed25519 signature over the signed_payload string
+	if err := v.checkSignature([]byte(env.SignedPayload), env.Signature, env.SignedAt, env.KeyID); err != nil {
+		return fmt.Errorf("signature verification failed: %w", err)
 	}
 
 	// Verify signed_payload matches actual message fields (anti-substitution)
@@ -232,6 +223,29 @@ func (v *Verifier) Verify(msg []byte) error {
 		return fmt.Errorf("signature verification failed: nonce %s already seen (replay attack)", env.Nonce)
 	}
 
+	return nil
+}
+
+// checkSignature checks that signedAt is recent and that sigB64 is a signature
+// over signed by the key keyID names, or by any key when it names none we have.
+func (v *Verifier) checkSignature(signed []byte, sigB64, signedAt, keyID string) error {
+	at, err := time.Parse(time.RFC3339, signedAt)
+	if err != nil {
+		return fmt.Errorf("invalid signed_at format: %w", err)
+	}
+	// Compared with bounds, not as an absolute difference: time.Since saturates
+	// for a date centuries away, and negating that overflows to a "small" value.
+	if now := time.Now(); at.Before(now.Add(-maxTimestampSkew)) || at.After(now.Add(maxTimestampSkew)) {
+		return fmt.Errorf("signed_at %s is outside allowed window (±%s)", signedAt, maxTimestampSkew)
+	}
+
+	sig, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil {
+		return fmt.Errorf("invalid signature encoding: %w", err)
+	}
+	if !v.signatureValid(keyID, signed, sig) {
+		return fmt.Errorf("invalid signature")
+	}
 	return nil
 }
 
@@ -322,11 +336,4 @@ func (v *Verifier) checkAndRecordNonce(nonce string) bool {
 		}
 	}
 	return false
-}
-
-func absDuration(d time.Duration) time.Duration {
-	if d < 0 {
-		return -d
-	}
-	return d
 }

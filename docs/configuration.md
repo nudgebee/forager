@@ -97,6 +97,23 @@ signing_public_keys:
 To rotate the relay's key: add the new public key here (keep the old one), switch
 the relay to the new private key, then remove the old entry.
 
+### Full signatures
+
+A current relay signs each message as a whole, together with its time and a one-time
+id. The forager checks that signature and runs only the copy of the message it covers.
+
+An older relay signs some of the message's fields only, which leaves out commands.
+By default the forager still runs those commands, so that it keeps working with an
+older relay, and logs a warning once. When your relay sends full signatures, require them:
+
+```yaml
+require_full_signature: true   # or NB_REQUIRE_FULL_SIGNATURE=true
+```
+
+The forager then refuses every message without one, and does not start if no signing
+public key is configured. Turn it back off before moving to an older relay: until then
+every command is answered with `signature verification failed`.
+
 ## Credential Management
 
 Three credential sources:

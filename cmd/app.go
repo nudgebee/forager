@@ -56,6 +56,11 @@ func newApp(configPath string, logger *slog.Logger) (*app, error) {
 	if err != nil {
 		return nil, fmt.Errorf("signing verifier: %w", err)
 	}
+	if cfg.RequireFullSignature {
+		if err := verifier.RequireFullSignature(); err != nil {
+			return nil, fmt.Errorf("signing verifier: %w", err)
+		}
+	}
 
 	encKeys, encKeySource, err := secrets.LoadEncKeypair(cfg.EncPrivateKey, cfg.EncPrivateKeyFile, cfg.DataDir)
 	if err != nil {

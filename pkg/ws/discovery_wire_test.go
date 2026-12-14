@@ -29,8 +29,12 @@ var relayDefaultSigningFields = []string{"action", "datasource_id", "params"}
 func signLikeRelay(t *testing.T, msg map[string]any, priv ed25519.PrivateKey) []byte {
 	t.Helper()
 
-	signed := make(map[string]any, len(relayDefaultSigningFields))
-	for _, f := range relayDefaultSigningFields {
+	fields := relayDefaultSigningFields
+	if action, _ := msg["action"].(string); signing.SigningFields[action] != nil {
+		fields = signing.SigningFields[action]
+	}
+	signed := make(map[string]any, len(fields))
+	for _, f := range fields {
 		if v, ok := msg[f]; ok {
 			signed[f] = v
 		}
