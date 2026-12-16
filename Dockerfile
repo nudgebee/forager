@@ -3,7 +3,7 @@
 # so the cgo binary links against the same glibc as the runtime image.
 FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS go-dist
 
-FROM registry.access.redhat.com/ubi9/go-toolset:1.27.3-1795042432@sha256:51eef2836e5223c41577757c30544fbfb3f0710f3436b70b82d2195e35fcb743 AS build-stage
+FROM registry.access.redhat.com/ubi9/go-toolset:1797222858@sha256:c789b3c990cffaea55fed05bbcbb878d678d59cb3cb0c2e679c7e39430add291 AS build-stage
 COPY --from=go-dist /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:$PATH
 # Always compile with the copied Go, never an auto-downloaded toolchain.
