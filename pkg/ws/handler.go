@@ -889,6 +889,54 @@ func (h *Handler) handleConfigSync(ctx context.Context, msg []byte, requestID st
 	return json.Marshal(ack)
 }
 
+// mcpTestTimeout bounds an MCP server's pre-save test. It is shorter than the
+// 20s the relay waits, so the user sees why the test failed, not a bare timeout.
+const mcpTestTimeout = 15 * time.Second
+
+// runConnectionTest makes the request that proves a datasource whose Configure
+// sends nothing, so a wrong key is refused before it is saved: an http-proxy's
+// probe when it carries one, and an MCP server's handshake when Nudgebee asks
+// for it with config.connection_test. Nudgebee decides, so it can stop asking
+// without an agent release.
+//
+// checked is nil for the types whose Configure already connects. For the two
+// types above it says whether a request proved the connection: without it, a
+// pass would read as "connection successful" when nothing was sent.
+func runConnectionTest(ctx context.Context, p proxy.Proxy, ds pushedDatasource) (checked *bool, code string, err error) {
+	ran := false
+	switch ds.ProxyType {
+	case "http-proxy":
+		if ds.Config["probe"] != nil {
+			ran = true
+			probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			err = p.HealthCheck(probeCtx)
+			cancel()
+		}
+	case "mcp-proxy":
+		if m, ok := p.(*mcpproxy.Proxy); ok && ds.Config["connection_test"] == true {
+			testCtx, cancel := context.WithTimeout(ctx, mcpTestTimeout)
+			ran, err = m.TestConnection(testCtx)
+			cancel()
+		}
+	default:
+		return nil, "", nil
+	}
+
+	var probeErr *httpproxy.ProbeError
+	var authErr *mcpproxy.AuthError
+	switch {
+	case err == nil:
+		return &ran, "", nil
+	case errors.As(err, &authErr) && ds.CredentialSource == "local":
+		// The test has no local credentials to send, so a refusal proves nothing.
+		ran = false
+		return &ran, "", nil
+	case errors.As(err, &probeErr) && probeErr.BadCredentials, errors.As(err, &authErr):
+		return &ran, errCodeBadCredentials, err
+	}
+	return &ran, errCodeProbeFailed, err
+}
+
 // handleTestDatasourceConfig creates a temporary proxy to test connectivity
 // without registering it. Used to validate credentials before saving an integration.
 func (h *Handler) handleTestDatasourceConfig(ctx context.Context, msg []byte, requestID string) ([]byte, error) {
@@ -937,24 +985,14 @@ func (h *Handler) handleTestDatasourceConfig(ctx context.Context, msg []byte, re
 		})
 	}
 
-	// Configure tests connectivity (e.g. db ping, ssh dial). An http-proxy
-	// datasource that carries a probe also proves its credentials here, so a
-	// wrong key is refused before it is saved.
+	// Configure tests connectivity (e.g. db ping, ssh dial). Types whose
+	// Configure sends nothing prove themselves in runConnectionTest.
+	var checked *bool
 	err = p.Configure(ds.Config, creds)
-	code = ""
 	if err != nil {
 		code = errCodeConfigureFailed
-	} else if ds.Config["probe"] != nil && ds.ProxyType == "http-proxy" {
-		probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		err = p.HealthCheck(probeCtx)
-		cancel()
-		var probeErr *httpproxy.ProbeError
-		switch {
-		case errors.As(err, &probeErr) && probeErr.BadCredentials:
-			code = errCodeBadCredentials
-		case err != nil:
-			code = errCodeProbeFailed
-		}
+	} else {
+		checked, code, err = runConnectionTest(ctx, p, ds)
 	}
 	_ = p.Close()
 
@@ -962,6 +1000,9 @@ func (h *Handler) handleTestDatasourceConfig(ctx context.Context, msg []byte, re
 		"action":     "test_datasource_config_result",
 		"request_id": requestID,
 		"success":    err == nil,
+	}
+	if checked != nil {
+		resp["checked"] = *checked
 	}
 	if err != nil {
 		resp["error"] = err.Error()

@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Testing an MCP server before it is saved can now contact it: when Nudgebee sends
+  `connection_test: true`, the test makes the `initialize` handshake and fails when nothing
+  answers, when the credentials are refused, or when the URL is not an MCP server. Before, any
+  well-formed URL passed. The test result of an http-proxy or MCP datasource says whether a
+  request proved the connection (`checked`).
 - SSH host key algorithms are pinned to the key types known_hosts (or `host_key`) holds for
   the host. A known_hosts with only a host's ed25519 key, as OpenSSH writes it, no longer
   fails as a key mismatch because x/crypto negotiated ECDSA.
