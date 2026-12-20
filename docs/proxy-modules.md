@@ -168,6 +168,12 @@ Connects via MongoDB driver. Executes commands on specified databases.
 
 Connects via go-redis. Executes Redis commands, parses responses.
 
+`redis_command` takes `command` (the command name) and `args`, and runs read commands only:
+strings, hashes, lists, sets, sorted sets and streams, plus `INFO`, `DBSIZE`, `PING` and
+similar. `CLIENT`, `CLUSTER`, `MEMORY`, `OBJECT`, `SLOWLOG` and `XINFO` run only with a
+subcommand that reads. `CONFIG` is refused because `CONFIG GET` can return the password. The
+full list is `readOnlyCommands` in `pkg/proxy/redis/proxy.go`.
+
 **Config:** `host`, `port`
 **Creds:** `password`
 

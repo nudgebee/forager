@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- `redis_command` runs more read commands, among them `HGET`, `HMGET`, `HKEYS`, `SISMEMBER`,
+  `ZSCORE`, `LINDEX`, `XRANGE` and `PING`. `CLIENT`, `CLUSTER`, `MEMORY`, `OBJECT` and
+  `SLOWLOG` now run only with a subcommand that reads, so `CLIENT KILL`, `CLUSTER RESET` and
+  `SLOWLOG RESET` are refused. `HGETALL` and `MEMORY STATS` replies from Redis 6 and later are
+  returned by every build.
 - Testing an MCP server before it is saved can now contact it: when Nudgebee sends
   `connection_test: true`, the test makes the `initialize` handshake and fails when nothing
   answers, when the credentials are refused, or when the URL is not an MCP server. Before, any
