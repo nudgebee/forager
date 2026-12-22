@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,15 +19,46 @@ import (
 	"nudgebee/forager/pkg/proxy"
 )
 
-// readOnlyCommands is the whitelist of allowed commands for security.
-var readOnlyCommands = map[string]bool{
-	"get": true, "mget": true, "keys": true, "scan": true,
-	"type": true, "ttl": true, "pttl": true, "exists": true,
-	"dbsize": true, "info": true, "slowlog": true,
-	"client": true, "memory": true, "cluster": true,
-	"llen": true, "scard": true, "zcard": true, "hlen": true,
-	"hgetall": true, "lrange": true, "smembers": true,
-	"zrange": true, "strlen": true, "object": true,
+// readOnlyCommands lists the commands redis_command may run. A non-nil value
+// lists the subcommands allowed, because the same command also has ones that
+// change the server (CLIENT KILL, CLUSTER RESET, SLOWLOG RESET, MEMORY PURGE).
+// CONFIG is left out on purpose: CONFIG GET returns the server's password.
+var readOnlyCommands = map[string][]string{
+	"get": nil, "mget": nil, "getrange": nil, "strlen": nil,
+	"keys": nil, "scan": nil, "type": nil, "ttl": nil, "pttl": nil, "exists": nil,
+	"hget": nil, "hmget": nil, "hgetall": nil, "hkeys": nil, "hvals": nil,
+	"hlen": nil, "hexists": nil, "hstrlen": nil, "hscan": nil,
+	"llen": nil, "lrange": nil, "lindex": nil,
+	"scard": nil, "smembers": nil, "sismember": nil, "smismember": nil, "sscan": nil,
+	"zcard": nil, "zcount": nil, "zrange": nil, "zrangebyscore": nil, "zrevrange": nil,
+	"zrevrangebyscore": nil, "zscore": nil, "zmscore": nil, "zrank": nil, "zrevrank": nil, "zscan": nil,
+	"xlen": nil, "xrange": nil, "xrevrange": nil, "xpending": nil,
+	"ping": nil, "dbsize": nil, "info": nil, "time": nil, "lastsave": nil, "role": nil,
+
+	"client": {"list", "info", "id", "getname"},
+	"cluster": {"info", "nodes", "slots", "shards", "links", "myid", "keyslot",
+		"countkeysinslot", "getkeysinslot"},
+	"memory":  {"usage", "stats", "doctor", "malloc-stats"},
+	"object":  {"encoding", "freq", "idletime", "refcount"},
+	"slowlog": {"get", "len"},
+	"xinfo":   {"stream", "groups", "consumers"},
+}
+
+func checkReadOnly(command string, args []any) error {
+	name := strings.ToLower(command)
+	subcommands, ok := readOnlyCommands[name]
+	if !ok {
+		return fmt.Errorf("command %q not allowed — only read-only commands are permitted", name)
+	}
+	if subcommands == nil {
+		return nil
+	}
+	if len(args) > 0 {
+		if sub, ok := args[0].(string); ok && slices.Contains(subcommands, strings.ToLower(sub)) {
+			return nil
+		}
+	}
+	return fmt.Errorf("command %q is only allowed with one of: %s", name, strings.Join(subcommands, ", "))
 }
 
 // Proxy implements the proxy.Proxy interface for Redis.
@@ -224,29 +257,29 @@ func (p *Proxy) handleMemoryStats(ctx context.Context, client *redis.Client) (*p
 	if err != nil {
 		return nil, fmt.Errorf("redis MEMORY STATS failed: %w", err)
 	}
-	return jsonResponse(map[string]any{"memory_stats": result})
+	return jsonResponse(map[string]any{"memory_stats": jsonValue(result)})
 }
 
 // handleCommand executes a single read-only Redis command.
 func (p *Proxy) handleCommand(ctx context.Context, client *redis.Client, req *proxy.ActionRequest) (*proxy.ActionResponse, error) {
 	command, _ := req.Params["command"].(string)
+	command = strings.TrimSpace(command)
 	if command == "" {
 		return nil, fmt.Errorf("missing command parameter")
 	}
 
-	cmdLower := strings.ToLower(strings.Fields(command)[0])
-	if !readOnlyCommands[cmdLower] {
-		return nil, fmt.Errorf("command %q not allowed — only read-only commands are permitted", cmdLower)
+	argsRaw, _ := req.Params["args"].([]any)
+	if err := checkReadOnly(command, argsRaw); err != nil {
+		return nil, err
 	}
 
-	argsRaw, _ := req.Params["args"].([]any)
 	cmdArgs := append([]any{command}, argsRaw...)
 
 	result, err := client.Do(ctx, cmdArgs...).Result()
 	if err != nil {
 		return nil, fmt.Errorf("redis command failed: %w", err)
 	}
-	return jsonResponse(map[string]any{"result": result})
+	return jsonResponse(map[string]any{"result": jsonValue(result)})
 }
 
 // handleClusterInfo returns CLUSTER INFO output.
@@ -317,6 +350,31 @@ func parseRedisInfo(info string) map[string]any {
 		result[key] = parts[1]
 	}
 	return result
+}
+
+// jsonValue makes a reply encodable. go-redis returns a RESP3 map (HGETALL,
+// MEMORY STATS) as map[any]any and an infinite score as a float, and
+// encoding/json refuses both.
+func jsonValue(v any) any {
+	switch t := v.(type) {
+	case map[any]any:
+		m := make(map[string]any, len(t))
+		for k, e := range t {
+			m[fmt.Sprint(k)] = jsonValue(e)
+		}
+		return m
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = jsonValue(e)
+		}
+		return out
+	case float64:
+		if math.IsInf(t, 0) || math.IsNaN(t) {
+			return fmt.Sprint(t)
+		}
+	}
+	return v
 }
 
 func jsonResponse(data any) (*proxy.ActionResponse, error) {

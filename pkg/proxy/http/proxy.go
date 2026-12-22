@@ -135,6 +135,17 @@ func (p *Proxy) Configure(config map[string]any, creds map[string]string) error 
 			maxRespBytes = int64(v)
 		}
 	}
+	readOnly := isReadOnlyType(dsType)
+	if readOnly && maxRespBytes > readOnlyMaxResponseBytes {
+		maxRespBytes = readOnlyMaxResponseBytes
+	}
+	// A probe is sent with the datasource's credential on every health check,
+	// so it is held to the same read-only rule as a request.
+	if readOnly && probe != nil {
+		if err := checkReadOnlyRequest(dsType, "", probe.Method, probe.Path); err != nil {
+			return fmt.Errorf("probe: %w", err)
+		}
+	}
 
 	var checkRedirect func(req *http.Request, via []*http.Request) error
 	if !followRedirects {
@@ -152,6 +163,9 @@ func (p *Proxy) Configure(config map[string]any, creds map[string]string) error 
 			baseHost := strings.TrimSuffix(baseParsed.Hostname(), ".")
 			if !strings.EqualFold(req.URL.Scheme, baseParsed.Scheme) || !strings.EqualFold(reqHost, baseHost) || reqPort != basePort {
 				return fmt.Errorf("cross-origin redirect to %q not permitted", req.URL.Redacted())
+			}
+			if readOnly {
+				return checkReadOnlyRequest(dsType, "", req.Method, req.URL.RequestURI())
 			}
 			return nil
 		}
@@ -278,10 +292,17 @@ func (p *Proxy) HandleRequest(ctx context.Context, req *proxy.ActionRequest) (*p
 	creds := p.creds
 	client := p.client
 	maxRespBytes := p.maxRespBytes
+	dsType := p.dsType
 	p.mu.RUnlock()
 
 	if client == nil || baseParsed == nil {
 		return nil, fmt.Errorf("http proxy not configured")
+	}
+
+	if isReadOnlyType(dsType) {
+		if err := checkReadOnlyRequest(dsType, req.Action, req.Method, req.URL); err != nil {
+			return nil, err
+		}
 	}
 
 	if req.Action == ActionVMServiceMap {
@@ -306,6 +327,9 @@ func (p *Proxy) HandleRequest(ctx context.Context, req *proxy.ActionRequest) (*p
 	method := req.Method
 	if method == "" {
 		method = "GET"
+	}
+	if isReadOnlyType(dsType) {
+		method = strings.ToUpper(method) // the check above passed it as GET or HEAD
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
@@ -343,7 +367,7 @@ func (p *Proxy) HandleRequest(ctx context.Context, req *proxy.ActionRequest) (*p
 		return nil, fmt.Errorf("reading response: %w", err)
 	}
 	if int64(len(respBody)) > maxRespBytes {
-		return nil, fmt.Errorf("response exceeds max_response_bytes (%d)", maxRespBytes)
+		return nil, fmt.Errorf("%w (%d)", proxy.ErrResponseTooLarge, maxRespBytes)
 	}
 
 	// Build response in the same format as the K8s agent HTTPResponse
@@ -385,6 +409,10 @@ func (p *Proxy) HealthCheck(ctx context.Context) error {
 
 	if dsType == "prometheus" {
 		return p.prometheusHealthCheck(ctx, client, baseParsed, authType, creds)
+	}
+
+	if isReadOnlyType(dsType) {
+		return p.readOnlyTypeHealthCheck(ctx, client, dsType, authType, creds)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "GET", baseURL, nil)

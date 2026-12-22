@@ -32,12 +32,23 @@ const (
 	ErrCodeDatasourceNotFound  = "datasource_not_found"
 	ErrCodeUpstreamUnreachable = "upstream_unreachable"
 	ErrCodeAmbiguousDatasource = "ambiguous_datasource"
+	ErrCodeRequestRefused      = "request_refused"
+	ErrCodeResponseTooLarge    = "response_too_large"
 )
 
 // ErrUpstreamUnreachable marks failures to reach the target datasource at the
 // network level (DNS, dial, TLS handshake, timeout) as opposed to the target
 // answering with an error. Proxies wrap it with %w.
 var ErrUpstreamUnreachable = errors.New("upstream unreachable")
+
+// ErrRequestRefused marks a request a proxy refused by its own rule before
+// sending anything upstream, such as a write to a read-only datasource.
+// Retrying it on another forager gives the same answer.
+var ErrRequestRefused = errors.New("request refused")
+
+// ErrResponseTooLarge marks an upstream reply larger than the datasource's
+// max_response_bytes. The caller can narrow the request and try again.
+var ErrResponseTooLarge = errors.New("response exceeds max_response_bytes")
 
 // ActionResponse is the response sent back to the relay server.
 type ActionResponse struct {
