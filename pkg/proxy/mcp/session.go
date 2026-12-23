@@ -291,10 +291,7 @@ func (p *Proxy) post(ctx context.Context, body []byte, sessionID string) (httpRe
 
 	data := string(respBody)
 	if p.transport == "sse" || strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
-		data, err = parseSSE(respBody)
-		if err != nil {
-			return httpResponse{}, err
-		}
+		data = parseSSE(respBody)
 	}
 
 	return httpResponse{

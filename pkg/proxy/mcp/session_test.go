@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -241,5 +242,32 @@ func TestSession_ClosedProxyOpensNoSession(t *testing.T) {
 	defer fake.mu.Unlock()
 	if fake.inits != 0 {
 		t.Fatalf("closed proxy should not initialize, got %d", fake.inits)
+	}
+}
+
+// One data line over 64 KiB, the size of an ordinary documentation or log reply.
+func TestHandleRequest_LargeSSEReply(t *testing.T) {
+	want := `{"jsonrpc":"2.0","id":1,"result":{"text":"` + strings.Repeat("x", 200<<10) + `"}}`
+	for name, body := range map[string]string{
+		"lf":                  "event: message\ndata: " + want + "\n\n",
+		"crlf":                "event: message\r\ndata: " + want + "\r\n\r\n",
+		"no space after data": "event: message\ndata:" + want + "\n\n",
+		"no final newline":    "event: message\ndata: " + want,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, body)
+			}))
+			defer srv.Close()
+			p := New(slog.New(slog.DiscardHandler))
+			if err := p.Configure(map[string]any{"transport": "http", "url": srv.URL}, nil); err != nil {
+				t.Fatalf("Configure: %v", err)
+			}
+			defer func() { _ = p.Close() }()
+			if got := toolCall(t, p, ""); got != want {
+				t.Errorf("reply is %d bytes starting %.40q, want the %d-byte JSON", len(got), got, len(want))
+			}
+		})
 	}
 }
