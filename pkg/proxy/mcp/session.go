@@ -289,9 +289,11 @@ func (p *Proxy) post(ctx context.Context, body []byte, sessionID string) (httpRe
 		return httpResponse{}, fmt.Errorf("reading MCP response: %w", err)
 	}
 
-	data := string(respBody)
+	var data string
 	if p.transport == "sse" || strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
 		data = parseSSE(respBody)
+	} else {
+		data = string(respBody)
 	}
 
 	return httpResponse{
