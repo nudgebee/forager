@@ -117,6 +117,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at the top level, per-job escalation only where needed.
 
 ### Fixed
+- A reply over 64 KB from an MCP server that answers as an event stream is returned whole.
+  Before, the call failed with `bufio.Scanner: token too long`.
 - Go 1.26.12 and `golang.org/x/net` v0.64.0 (with `golang.org/x/crypto` v0.60.0), for GO-2026-7039,
   GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http`, `mime/multipart` and `x/net`.
 - `mcp-proxy` no longer sends a datasource's credentials to another server: it follows a

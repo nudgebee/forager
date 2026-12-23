@@ -95,8 +95,7 @@ type rpcMessage struct {
 }
 
 // rpcMessages reads the JSON-RPC messages in a reply. An SSE reply can carry a
-// notification before the result, which parseSSE joins into one string, and can
-// omit the space after "data:", which parseSSE leaves in place.
+// notification before the result, which parseSSE joins into one string.
 func rpcMessages(data string) []rpcMessage {
 	var b strings.Builder
 	for line := range strings.SplitSeq(data, "\n") {
