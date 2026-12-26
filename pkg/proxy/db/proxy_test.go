@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"nudgebee/forager/pkg/proxy"
 )
 
@@ -33,7 +35,7 @@ func TestProxy_BuildDSN_PostgreSQL(t *testing.T) {
 	if driver != "pgx" {
 		t.Fatalf("expected pgx driver, got %s", driver)
 	}
-	expected := "host=db.internal port=5432 user=admin password=secret dbname=mydb sslmode=require"
+	expected := "host=db.internal port=5432 user='admin' password='secret' dbname='mydb' sslmode=require"
 	if dsn != expected {
 		t.Fatalf("expected DSN %q, got %q", expected, dsn)
 	}
@@ -49,9 +51,52 @@ func TestProxy_BuildDSN_PostgreSQL_DefaultSSL(t *testing.T) {
 		t.Fatalf("buildDSN: %v", err)
 	}
 	// Default ssl_mode should be "disable"
-	expected := "host=localhost port=5432 user=u password=p dbname=testdb sslmode=disable"
+	expected := "host=localhost port=5432 user='u' password='p' dbname='testdb' sslmode=disable"
 	if dsn != expected {
 		t.Fatalf("expected DSN %q, got %q", expected, dsn)
+	}
+}
+
+func TestProxy_BuildDSN_PostgreSQL_SpecialCharacters(t *testing.T) {
+	for _, v := range []string{"", "good pw* $x", `it's`, `back\slash`, `ends with \`, `\'`, "'quoted'", "x sslmode=require host=other", "a@b:c/d?e#f%41", "tab\tnewline\nend"} {
+		t.Run(v, func(t *testing.T) {
+			p := New("postgresql", testLogger())
+			p.config = Config{Host: "db.internal", Port: 5432, Database: "db" + v}
+			p.creds = map[string]string{"username": "user" + v, "password": v}
+
+			dsn, _, err := p.buildDSN()
+			if err != nil {
+				t.Fatalf("buildDSN: %v", err)
+			}
+			cfg, err := pgx.ParseConfig(dsn)
+			if err != nil {
+				t.Fatalf("ParseConfig: %v", err)
+			}
+			if cfg.Password != v || cfg.User != "user"+v || cfg.Database != "db"+v {
+				t.Fatalf("got user %q, password %q, database %q", cfg.User, cfg.Password, cfg.Database)
+			}
+			if cfg.Host != "db.internal" || cfg.TLSConfig != nil {
+				t.Fatalf("host or sslmode changed: host %q, TLS %v", cfg.Host, cfg.TLSConfig != nil)
+			}
+		})
+	}
+}
+
+func TestProxy_BuildDSN_PostgreSQL_TrimsSurroundingWhitespace(t *testing.T) {
+	p := New("postgresql", testLogger())
+	p.config = Config{Host: "db.internal", Port: 5432, Database: "mydb"}
+	p.creds = map[string]string{"username": "admin\n", "password": " good pw\r\n"}
+
+	dsn, _, err := p.buildDSN()
+	if err != nil {
+		t.Fatalf("buildDSN: %v", err)
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if cfg.User != "admin" || cfg.Password != "good pw" {
+		t.Fatalf("got user %q, password %q", cfg.User, cfg.Password)
 	}
 }
 
