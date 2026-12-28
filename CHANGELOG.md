@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The install scripts' default discovery datasource name is now unique per agent
+  (`<hostname>-<first 6 characters of the access key>`) instead of `local-network`.
+  Agents in one tenant that report the same discovery name share one record in
+  Nudgebee, so two default installs could receive each other's sweeps and commands.
+  Existing configs are not changed.
+
 ### Changed
 - When the relay refuses the agent's login (HTTP 401, 403 or 429), the wait between retries
   now grows to up to 5 minutes instead of 10 seconds, and the log says to check the access
