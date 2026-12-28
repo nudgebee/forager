@@ -309,3 +309,48 @@ datasources:
 		t.Fatalf("a local argocd datasource must refuse writes, got %v", err)
 	}
 }
+
+// read_only reaches the registry, which the server is told about, as the file
+// has it, and a type the forager cannot hold to it says so in the log.
+func TestConfigureDatasource_LocalReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "forager.yaml")
+	yaml := fmt.Sprintf(`
+access_key: k
+access_secret: s
+data_dir: %s
+datasources:
+  - {name: enforced, type: rabbitmq, url: "http://rabbit.example.com", read_only: true, credentials: {auth_type: basic}}
+  - {name: open, type: rabbitmq, url: "http://rabbit.example.com", read_only: false, credentials: {auth_type: basic}}
+  - {name: silent, type: rabbitmq, url: "http://rabbit.example.com", credentials: {auth_type: basic}}
+  - {name: unenforced, type: http, url: "http://api.example.com", read_only: true, credentials: {auth_type: none}}
+`, dir)
+	if err := os.WriteFile(cfgPath, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("loading config: %v", err)
+	}
+	registry := proxy.NewRegistry()
+	defer registry.CloseAll()
+	on, off := true, false
+	want := map[string]*bool{"enforced": &on, "open": &off, "silent": nil, "unenforced": &on}
+
+	for _, ds := range cfg.Datasources {
+		var log strings.Builder
+		configureDatasource(slog.New(slog.NewTextHandler(&log, nil)), registry, nil, false, ds)
+
+		entry, ok := registry.List()["local:"+ds.Name]
+		if !ok {
+			t.Fatalf("%s not registered: %s", ds.Name, log.String())
+		}
+		got, w := entry.ReadOnly, want[ds.Name]
+		if (got == nil) != (w == nil) || (got != nil && *got != *w) {
+			t.Errorf("%s: read_only = %v, want %v", ds.Name, got, w)
+		}
+		if warned := strings.Contains(log.String(), "cannot fully enforce it"); warned != (ds.Name == "unenforced") {
+			t.Errorf("%s: warned = %v; log: %s", ds.Name, warned, log.String())
+		}
+	}
+}

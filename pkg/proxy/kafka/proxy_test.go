@@ -4,7 +4,10 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"slices"
 	"testing"
+
+	"github.com/IBM/sarama"
 
 	"nudgebee/forager/pkg/proxy"
 )
@@ -56,5 +59,43 @@ func TestProxy_UnknownAction(t *testing.T) {
 	_, err := p.HandleRequest(context.Background(), &proxy.ActionRequest{Action: "kafka_unknown"})
 	if err == nil || err.Error() != "kafka not configured" {
 		t.Errorf("expected not configured error, got %v", err)
+	}
+}
+
+// Asking about a topic that does not exist must not make the broker create it,
+// which is what a broker with auto.create.topics.enable does when a metadata
+// request allows it.
+func TestProxy_TopicOffsets_DoesNotCreateTopic(t *testing.T) {
+	broker := sarama.NewMockBroker(t, 1)
+	defer broker.Close()
+	broker.SetHandlerByMap(map[string]sarama.MockResponse{
+		"ApiVersionsRequest": sarama.NewMockApiVersionsResponse(t).
+			SetApiKeys([]sarama.ApiVersionsResponseKey{{ApiKey: 3, MinVersion: 1, MaxVersion: 9}}), // 3 is Metadata
+		"MetadataRequest": sarama.NewMockMetadataResponse(t).
+			SetController(broker.BrokerID()).SetBroker(broker.Addr(), broker.BrokerID()),
+	})
+	p := New(slog.New(slog.DiscardHandler))
+	if err := p.Configure(map[string]any{"brokers": broker.Addr()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Close() }()
+
+	_, err := p.HandleRequest(context.Background(), &proxy.ActionRequest{
+		Action: "kafka_topic_offsets", Params: map[string]any{"topic": "missing"},
+	})
+	if err == nil {
+		t.Fatal("expected an error for a topic that does not exist")
+	}
+	asked := false
+	for _, rr := range broker.History() {
+		if m, ok := rr.Request.(*sarama.MetadataRequest); ok && slices.Contains(m.Topics, "missing") {
+			asked = true
+			if m.AllowAutoTopicCreation {
+				t.Error("the metadata request lets the broker create the topic")
+			}
+		}
+	}
+	if !asked {
+		t.Fatal("no metadata request named the topic")
 	}
 }

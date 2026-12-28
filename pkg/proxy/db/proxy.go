@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -14,7 +15,8 @@ import (
 	"unicode/utf8"
 
 	_ "github.com/ClickHouse/clickhouse-go/v2"
-	_ "github.com/go-sql-driver/mysql"
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/microsoft/go-mssqldb"
 
@@ -30,7 +32,11 @@ type Proxy struct {
 	configRaw map[string]any
 	creds     map[string]string
 	readOnly  bool
-	logger    *slog.Logger
+	// localReadOnly is read_only: true in the agent's own config file. It holds
+	// for db_query too, whatever a message says. The pushed read_only above does
+	// not: Nudgebee has it on by default and sends its own value with each query.
+	localReadOnly bool
+	logger        *slog.Logger
 }
 
 // Config holds database connection parameters.
@@ -106,6 +112,7 @@ func (p *Proxy) Configure(config map[string]any, creds map[string]string) error 
 	if v, ok := config["read_only"].(bool); ok {
 		p.readOnly = v
 	}
+	p.localReadOnly, _ = config["local_read_only"].(bool)
 
 	// Build DSN and open connection
 	dsn, driverName, err := p.buildDSN()
@@ -494,6 +501,12 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 	if readOnly && !supportsReadOnlyTx(p.dbType) {
 		return nil, fmt.Errorf("read_only is not supported for %s datasources", p.dbType)
 	}
+	if p.localReadOnly && supportsReadOnlyTx(p.dbType) {
+		readOnly = true
+	}
+	if readOnly && p.dbType == "mysql" && !mysqlReads[mysqlVerb(query)] {
+		return nil, p.explainReadOnly(errNotAMySQLRead)
+	}
 
 	var rows *sql.Rows
 	var err error
@@ -512,7 +525,7 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 		rows, err = pool.QueryContext(ctx, query, args...)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("query execution failed: %w", err)
+		return nil, fmt.Errorf("query execution failed: %w", p.explainReadOnly(err))
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -557,7 +570,7 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 		rowCount++
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("row iteration error: %w", err)
+		return nil, fmt.Errorf("row iteration error: %w", p.explainReadOnly(err))
 	}
 
 	result := map[string]any{
@@ -586,6 +599,25 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 // read-only, so they are refused rather than run read-write.
 func supportsReadOnlyTx(dbType string) bool {
 	return dbType == "postgresql" || dbType == "mysql"
+}
+
+// localReadOnlyNote says where the rule comes from when a change is refused
+// because of the agent's own config file: nothing on the Nudgebee side shows it.
+const localReadOnlyNote = "(read_only: true is set for this datasource in the agent's own config file)"
+
+// explainReadOnly adds localReadOnlyNote when a query was refused because of that
+// file.
+func (p *Proxy) explainReadOnly(err error) error {
+	if !p.localReadOnly {
+		return err
+	}
+	var pgErr *pgconn.PgError
+	var myErr *mysql.MySQLError
+	if errors.Is(err, errNotAMySQLRead) ||
+		(errors.As(err, &pgErr) && pgErr.Code == "25006") || (errors.As(err, &myErr) && myErr.Number == 1792) {
+		return fmt.Errorf("%w %s", err, localReadOnlyNote)
+	}
+	return err
 }
 
 // binaryTypeMarkers are fragments of a database type name that hold bytes, not
@@ -617,6 +649,9 @@ func textifyRow(row []any, typeNames []string) {
 }
 
 func (p *Proxy) handleExecute(ctx context.Context, pool *sql.DB, req *proxy.ActionRequest) (*proxy.ActionResponse, error) {
+	if p.localReadOnly {
+		return nil, fmt.Errorf("datasource is read-only, execute not allowed %s", localReadOnlyNote)
+	}
 	if p.readOnly {
 		return nil, fmt.Errorf("datasource is read-only, execute not allowed")
 	}

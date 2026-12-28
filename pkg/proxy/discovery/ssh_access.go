@@ -84,6 +84,7 @@ func SSHAccessSibling(discovery proxy.DatasourceEntry, cfg map[string]any, creds
 		Name:             discovery.Name + "-ssh",
 		CredentialSource: discovery.CredentialSource,
 		CredentialRef:    discovery.CredentialRef,
+		ReadOnly:         discovery.ReadOnly,
 	}
 	return entry, p, nil
 }

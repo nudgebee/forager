@@ -182,6 +182,7 @@ type DatasourceEntry struct {
 	Name             string
 	CredentialSource string
 	CredentialRef    string
+	ReadOnly         *bool // read_only in the agent's own config file; nil without one
 }
 
 // NewRegistry creates a new empty proxy registry.

@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- `db_query` with `read_only: true` on MySQL and MariaDB now runs only a query that starts with
+  `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `DESC`, `EXPLAIN`, `TABLE` or `VALUES`. Before, `DROP TABLE`,
+  `CREATE USER` and others still ran, because they end the read-only transaction first, and so
+  could a `CALL` or, on MariaDB, a `BEGIN NOT ATOMIC` block.
+- `kafka_topic_offsets` no longer lets the broker create a topic that does not exist. It
+  returns an error instead.
 - When the relay refuses the agent's login (HTTP 401, 403 or 429), the wait between retries
   now grows to up to 5 minutes instead of 10 seconds, and the log says to check the access
   key and secret. Other connection failures are retried as quickly as before.
@@ -33,6 +39,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `read_only` for a datasource in the agent's own config file. With `read_only: true`, every
+  PostgreSQL and MySQL query runs in a read-only transaction, and `db_execute` is refused for
+  every database. The value, `true` or `false`, is reported to Nudgebee with the datasource, and
+  a push cannot change it. The forager does not start with any other value, or with an empty one. For a type the forager cannot fully hold to it, a warning is logged
+  at start. Without the line, nothing changes.
+- A config push that names a datasource of the agent's own config file (`local:` ids) is refused
+  with `error_code` `local_datasource` instead of replacing that datasource.
 - Local datasource types `argocd` and `rabbitmq` on the http proxy, so Argo CD and the
   RabbitMQ management API on a private network can be reached with no Kubernetes agent.
   They are read-only, and forager enforces that itself:

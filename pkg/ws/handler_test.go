@@ -1294,3 +1294,61 @@ func TestStripLocalOnlyConfigDropsHostKeyPolicy(t *testing.T) {
 		t.Fatalf("other keys must be kept: %v", cfg)
 	}
 }
+
+// The read_only line of the agent's own config file travels under its own key,
+// which a push cannot set. The pushed read_only keeps its own meaning.
+func TestStripLocalOnlyConfigDropsLocalReadOnly(t *testing.T) {
+	cfg := map[string]any{"local_read_only": "false", "read_only": "true"}
+	stripLocalOnlyConfig(cfg)
+	if _, ok := cfg["local_read_only"]; ok {
+		t.Fatalf("local_read_only survived a push: %v", cfg)
+	}
+	if cfg["read_only"] != "true" {
+		t.Fatalf("the pushed read_only must be kept: %v", cfg)
+	}
+}
+
+// A push that names a datasource of the agent's own config file would replace
+// it, and its read_only with it.
+func TestHandler_ConfigSync_RefusesToReplaceLocalDatasource(t *testing.T) {
+	h := newTestHandler(t)
+	readOnly := true
+	local := &fakeProxy{proxyType: "db-proxy"}
+	h.registry.Register("local:prod-pg", proxy.DatasourceEntry{ID: "local:prod-pg", Type: "postgresql", ProxyType: "db-proxy", ReadOnly: &readOnly}, local)
+
+	ack := syncAndParse(t, h, `{"action":"datasource_config_sync","account_id":"acc","datasources":[`+
+		`{"id":"local:prod-pg","type":"prometheus","proxy_type":"http-proxy","config":{"base_url":"http://localhost:1"},"credential_source":"cloud_push"},`+
+		`{"id":"ds-1","type":"prometheus","proxy_type":"http-proxy","config":{"base_url":"http://localhost:1"},"credential_source":"cloud_push"}]}`)
+
+	if len(ack.Datasources) != 2 || ack.Datasources[0].ErrorCode != errCodeLocalDatasource || ack.Datasources[1].Status != "ok" {
+		t.Fatalf("got %+v", ack)
+	}
+	if p, _ := h.registry.Get("local:prod-pg"); p != proxy.Proxy(local) {
+		t.Fatal("the push replaced the local datasource")
+	}
+	if e := h.registry.List()["local:prod-pg"]; e.ReadOnly == nil || !*e.ReadOnly {
+		t.Fatalf("read_only was lost: %+v", e)
+	}
+}
+
+// false and "no read_only line" are different answers, so both must reach the
+// server as what they are.
+func TestDatasourceInventoryItem_ReadOnly(t *testing.T) {
+	on, off := true, false
+	for _, tt := range []struct {
+		value *bool
+		want  string
+	}{
+		{nil, `{"id":"local:a","type":"t","proxy_type":"p","name":"a"}`},
+		{&on, `{"id":"local:a","type":"t","proxy_type":"p","name":"a","read_only":true}`},
+		{&off, `{"id":"local:a","type":"t","proxy_type":"p","name":"a","read_only":false}`},
+	} {
+		got, err := json.Marshal(DatasourceInventoryItem{ID: "local:a", Type: "t", ProxyType: "p", Name: "a", ReadOnly: tt.value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != tt.want {
+			t.Errorf("got %s, want %s", got, tt.want)
+		}
+	}
+}

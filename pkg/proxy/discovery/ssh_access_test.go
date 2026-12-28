@@ -95,7 +95,7 @@ func TestSSHAccessConfigIsDynamicAndScoped(t *testing.T) {
 func TestSSHAccessSiblingEntry(t *testing.T) {
 	discovery := proxy.DatasourceEntry{
 		ID: "local:segment-a", Type: "discovery", ProxyType: "discovery-proxy",
-		Name: "segment-a", CredentialSource: "local",
+		Name: "segment-a", CredentialSource: "local", ReadOnly: new(bool),
 	}
 	cfg := map[string]any{
 		"allowed_cidrs":    []string{"192.0.2.10/32"},
@@ -117,6 +117,9 @@ func TestSSHAccessSiblingEntry(t *testing.T) {
 	}
 	if entry.CredentialSource != "local" {
 		t.Errorf("credential source = %q, want inherited", entry.CredentialSource)
+	}
+	if entry.ReadOnly != discovery.ReadOnly {
+		t.Errorf("read_only = %v, want inherited", entry.ReadOnly)
 	}
 }
 

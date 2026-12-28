@@ -102,6 +102,7 @@ func newApp(configPath string, logger *slog.Logger) (*app, error) {
 				Type:      entry.Type,
 				ProxyType: entry.ProxyType,
 				Name:      entry.Name,
+				ReadOnly:  entry.ReadOnly,
 			})
 		}
 		return items
@@ -127,6 +128,17 @@ func newApp(configPath string, logger *slog.Logger) (*app, error) {
 func (a *app) run(ctx context.Context) error {
 	defer a.registry.CloseAll()
 	return a.client.Run(ctx)
+}
+
+// enforcesReadOnly reports whether the forager itself fully keeps a datasource of
+// this type from changing data under read_only: PostgreSQL and MySQL through a
+// read-only transaction, the others because they only ever serve reads.
+func enforcesReadOnly(dsType string) bool {
+	switch dsType {
+	case "postgresql", "mysql", "redis", "kafka", "argocd", "rabbitmq":
+		return true
+	}
+	return false
 }
 
 func configureDatasource(logger *slog.Logger, registry *proxy.Registry, secretsMgr *secrets.Manager, signingEnabled bool, ds config.LocalDatasource) {
@@ -159,6 +171,13 @@ func configureDatasource(logger *slog.Logger, registry *proxy.Registry, secretsM
 	}
 	if ds.DataIntegrity != "" {
 		cfg["data_integrity"] = ds.DataIntegrity
+	}
+	if ds.ReadOnly != nil {
+		cfg["local_read_only"] = *ds.ReadOnly
+		if *ds.ReadOnly && !enforcesReadOnly(ds.Type) {
+			logger.Warn("read_only is reported to Nudgebee, but the forager cannot fully enforce it for this type; use a login that can only read",
+				"name", ds.Name, "type", ds.Type)
+		}
 	}
 
 	var p proxy.Proxy
@@ -281,6 +300,7 @@ func configureDatasource(logger *slog.Logger, registry *proxy.Registry, secretsM
 		ProxyType:        proxyType,
 		Name:             ds.Name,
 		CredentialSource: credSource,
+		ReadOnly:         ds.ReadOnly,
 	}
 	registry.Register(entry.ID, entry, p)
 

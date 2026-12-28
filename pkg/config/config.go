@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -139,6 +140,10 @@ type LocalDatasource struct {
 	CredentialRef    string            `mapstructure:"credential_ref"`
 	Credentials      map[string]string `mapstructure:"credentials"`
 
+	// ReadOnly is nil when the file has no read_only line. The value is
+	// reported to Nudgebee, and nothing pushed from there changes it.
+	ReadOnly *bool `mapstructure:"read_only"`
+
 	// HTTP / Prometheus fields. CA and client certificates go in credentials
 	// (ca_cert, client_cert, client_key, each also accepted as *_file).
 	TLSSkipVerify    bool  `mapstructure:"tls_skip_verify"`
@@ -237,6 +242,10 @@ func Load(configPath string) (*Config, error) {
 		// Config file not found is OK if env vars are set
 	}
 
+	if err := checkReadOnly(v.Get("datasources")); err != nil {
+		return nil, err
+	}
+
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshaling config: %w", err)
@@ -250,4 +259,29 @@ func Load(configPath string) (*Config, error) {
 	}
 
 	return &cfg, nil
+}
+
+// checkReadOnly looks at the read_only lines as they are written in the file.
+// One without a value loads like no line at all, and a misspelled key is ignored:
+// both would leave a datasource writable that someone meant to protect.
+func checkReadOnly(datasources any) error {
+	list, ok := datasources.([]any)
+	if !ok {
+		// Without the dash the file holds one map, which loads as one datasource.
+		list = []any{datasources}
+	}
+	for i, item := range list {
+		ds, _ := item.(map[string]any)
+		for key, value := range ds {
+			if key == "read_only" {
+				if _, ok := value.(bool); !ok {
+					return fmt.Errorf("datasource %d (name %v): read_only must be true or false, without quotes", i+1, ds["name"])
+				}
+			} else if strings.NewReplacer("_", "", "-", "", " ", "").Replace(key) == "readonly" {
+				slog.Warn("ignoring a key in the config file that looks like read_only; write it as read_only",
+					"key", key, "name", ds["name"])
+			}
+		}
+	}
+	return nil
 }
