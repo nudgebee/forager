@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- When the relay refuses the agent's login (HTTP 401, 403 or 429), the wait between retries
+  now grows to up to 5 minutes instead of 10 seconds, and the log says to check the access
+  key and secret. Other connection failures are retried as quickly as before.
 - `redis_command` runs more read commands, among them `HGET`, `HMGET`, `HKEYS`, `SISMEMBER`,
   `ZSCORE`, `LINDEX`, `XRANGE` and `PING`. `CLIENT`, `CLUSTER`, `MEMORY`, `OBJECT` and
   `SLOWLOG` now run only with a subcommand that reads, so `CLIENT KILL`, `CLUSTER RESET` and
