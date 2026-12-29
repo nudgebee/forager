@@ -133,6 +133,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at the top level, per-job escalation only where needed.
 
 ### Fixed
+- A statement that returns no rows, such as `INSERT` or `ALTER TABLE`, sent to a ClickHouse
+  datasource as `db_query` runs once and succeeds. Before, it ran up to three times and then
+  failed with `driver: bad connection`, so one `INSERT` added its rows three times.
 - A PostgreSQL datasource connects when its user, password or database name has a space or a
   backslash, or starts with a quote. Before, the connection failed, and with a space the error
   showed the part of the password after it. A value saved with quotes around it or with

@@ -3,9 +3,11 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/url"
 	"runtime/debug"
@@ -521,6 +523,25 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 		}
 		defer func() { _ = tx.Rollback() }()
 		rows, err = tx.QueryContext(ctx, query, args...)
+	} else if p.dbType == "clickhouse" {
+		conn, connErr := pool.Conn(ctx)
+		if connErr != nil {
+			return nil, fmt.Errorf("query execution failed: %w", connErr)
+		}
+		// Deferred before rows.Close below, so it runs after it.
+		defer func() { _ = conn.Close() }()
+		rows, err = conn.QueryContext(ctx, query, args...)
+		// The driver returns the bare io.EOF for a statement that ended without
+		// a result, such as an INSERT, and a wrapped one for a broken connection.
+		if err == io.EOF {
+			// It may have been a SET or USE, which the next caller must not get:
+			// database/sql closes a connection whose Raw callback returns this.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			data, _ := json.Marshal(map[string]any{
+				"columns": []any{}, "rows": nil, "row_count": 0, "duration_ms": time.Since(start).Milliseconds(),
+			})
+			return &proxy.ActionResponse{StatusCode: 200, Data: string(data)}, nil
+		}
 	} else {
 		rows, err = pool.QueryContext(ctx, query, args...)
 	}
