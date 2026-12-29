@@ -5,12 +5,14 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1146,6 +1148,81 @@ func TestHandler_TestDatasourceConfig_RunsProbe(t *testing.T) {
 	if err != nil || !strings.Contains(string(resp), `"success":true`) {
 		t.Fatalf("probe:null should stay configure-only: %s %v", resp, err)
 	}
+}
+
+// The pre-save test of an MCP server contacts it when Nudgebee asks, and the
+// result says whether a request proved the connection.
+func TestHandler_TestDatasourceConfig_MCP(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if r.Header.Get("X-Test-Key") != "good" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":0,"result":{}}`))
+	}))
+	defer srv.Close()
+	dead := httptest.NewServer(http.NotFoundHandler())
+	dead.Close()
+
+	h := newTestHandler(t)
+	for _, tt := range []struct {
+		name, url, key, source, ask string
+		want                        string // success/checked/error_code
+		wantHits                    int
+	}{
+		{"right key", srv.URL, "good", "cloud_push", `,"connection_test":true`, "true/true/", 1},
+		{"wrong key", srv.URL, "wrong", "cloud_push", `,"connection_test":true`, "false/true/" + errCodeBadCredentials, 1},
+		{"nothing listens", dead.URL, "good", "cloud_push", `,"connection_test":true`, "false/true/" + errCodeProbeFailed, 0},
+		{"not asked", srv.URL, "wrong", "cloud_push", "", "true/false/", 0},
+		{"credentials kept on the agent", srv.URL, "wrong", "local", `,"connection_test":true`, "true/false/", 1},
+		{"local, nothing listens", dead.URL, "good", "local", `,"connection_test":true`, "false/true/" + errCodeProbeFailed, 0},
+		{"metadata address", "http://169.254.169.254/mcp", "good", "cloud_push", `,"connection_test":true`, "false/<nil>/" + errCodeConfigureFailed, 0},
+	} {
+		hits = 0
+		r := testConfig(t, h, `{"type":"mcp","proxy_type":"mcp-proxy","config":{"url":"`+tt.url+`","auth_type":"custom_header"`+tt.ask+`},`+
+			`"credentials":{"custom_header_name":"X-Test-Key","custom_header_value":"`+tt.key+`"},"credential_source":"`+tt.source+`"}`)
+		if r != tt.want || hits != tt.wantHits {
+			t.Errorf("%s: got %s with %d requests, want %s with %d", tt.name, r, hits, tt.want, tt.wantHits)
+		}
+	}
+}
+
+// An http-proxy without a probe sends nothing, and the result says so.
+func TestHandler_TestDatasourceConfig_HTTPChecked(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	h := newTestHandler(t)
+	base := `{"type":"grafana_tempo","proxy_type":"http-proxy","credential_source":"cloud_push","config":{"base_url":"` + srv.URL + `"`
+	if r := testConfig(t, h, base+`,"probe":{"path":"/x"}}}`); r != "true/true/" {
+		t.Errorf("with a probe: %s", r)
+	}
+	if r := testConfig(t, h, base+`}}`); r != "true/false/" {
+		t.Errorf("without a probe: %s", r)
+	}
+}
+
+// testConfig runs a pre-save test and returns "success/checked/error_code".
+func testConfig(t *testing.T, h *Handler, datasource string) string {
+	t.Helper()
+	resp, err := h.HandleMessage(context.Background(), []byte(`{"action":"test_datasource_config","request_id":"r","datasource":`+datasource+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r struct {
+		Success   bool   `json:"success"`
+		Checked   *bool  `json:"checked"`
+		ErrorCode string `json:"error_code"`
+	}
+	if err := json.Unmarshal(resp, &r); err != nil {
+		t.Fatal(err)
+	}
+	checked := "<nil>"
+	if r.Checked != nil {
+		checked = strconv.FormatBool(*r.Checked)
+	}
+	return fmt.Sprintf("%t/%s/%s", r.Success, checked, r.ErrorCode)
 }
 
 // http-proxy datasources may only resolve allow-listed secret refs; other

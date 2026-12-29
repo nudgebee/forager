@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -27,11 +28,21 @@ const (
 	// reconnect that does not hold a session, up to maxReconnectDelay. The
 	// randomness keeps the agents of a relay that restarts from all redialing
 	// it at once and then retrying in step.
-	maxReconnectDelay   = 10 * time.Second
-	initialDelay        = 3 * time.Second
+	maxReconnectDelay = 10 * time.Second
+	initialDelay      = 3 * time.Second
+
+	// While the relay refuses the login, the wait doubles up to this instead:
+	// a deleted or rotated key stays wrong until someone changes it, and until
+	// then every retry is wasted. It never stops, because the key can also be
+	// made valid again on the server, with no restart here.
+	maxRefusedDelay = 5 * time.Minute
+
 	defaultHealthPeriod = 10 * time.Minute
 	initialHealthDelay  = 10 * time.Second
 )
+
+// errLoginRefused marks a dial the relay answered by refusing the credentials.
+var errLoginRefused = errors.New("relay refused the login, check the access key and secret")
 
 // HealthReportFunc returns per-datasource health to be sent to the relay.
 type HealthReportFunc func(ctx context.Context) map[string]any
@@ -151,7 +162,7 @@ func (c *Client) SetAgentFacts(f AgentFacts) {
 // Run connects and maintains the WebSocket connection with auto-reconnect.
 // Blocks until context is cancelled.
 func (c *Client) Run(ctx context.Context) error {
-	attempt := 0 // reconnects since the last session that held
+	var retry backoff
 
 	for {
 		select {
@@ -162,15 +173,14 @@ func (c *Client) Run(ctx context.Context) error {
 
 		c.connectedAt = time.Time{}
 		err := c.connectAndServe(ctx)
+		if ctx.Err() != nil {
+			return ctx.Err() // shutting down, not a lost session
+		}
 		if err != nil {
 			c.logger.Warn("websocket session ended", "err", err)
 		}
-		// A session that held for a while starts the backoff over.
-		if !c.connectedAt.IsZero() && time.Since(c.connectedAt) >= maxReconnectDelay {
-			attempt = 0
-		}
-		wait := reconnectWait(initialDelay, maxReconnectDelay, attempt, rand.Int64N)
-		attempt++
+		held := !c.connectedAt.IsZero() && time.Since(c.connectedAt) >= maxReconnectDelay
+		wait := retry.next(err, held, rand.Int64N)
 		c.logger.Info("reconnecting to relay", "delay", wait.Round(time.Millisecond))
 
 		select {
@@ -179,6 +189,38 @@ func (c *Client) Run(ctx context.Context) error {
 		case <-time.After(wait):
 		}
 	}
+}
+
+// backoff counts failed connections to decide how long to wait before the next.
+type backoff struct {
+	attempt int // reconnects since the last session that held
+	refused int // logins refused in a row
+}
+
+// next is how long to wait after a session that ended with err. held says
+// whether it lasted a while, which starts the backoff over.
+func (b *backoff) next(err error, held bool, randN func(n int64) int64) time.Duration {
+	if errors.Is(err, errLoginRefused) {
+		b.refused++
+		return reconnectWait(initialDelay, maxRefusedDelay, b.refused-1, randN)
+	}
+	b.refused = 0
+	if held {
+		b.attempt = 0
+	}
+	b.attempt++
+	return reconnectWait(initialDelay, maxReconnectDelay, b.attempt-1, randN)
+}
+
+// loginRefused reports whether an HTTP status answering the dial means the
+// relay turned the credentials down. 429 is its answer once a client has used
+// up its failed logins. A 5xx is the relay's own trouble and is retried soon.
+func loginRefused(status int) bool {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+		return true
+	}
+	return false
 }
 
 // reconnectWait is how long to wait before reconnect number attempt
@@ -217,6 +259,9 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 			if resp.Body != nil {
 				body, _ = io.ReadAll(io.LimitReader(resp.Body, 1024))
 				resp.Body.Close() // nolint:errcheck
+			}
+			if loginRefused(resp.StatusCode) {
+				err = fmt.Errorf("%w: %w", errLoginRefused, err)
 			}
 			return fmt.Errorf("dial failed: %w (status=%d body=%q)", err, resp.StatusCode, body)
 		}
