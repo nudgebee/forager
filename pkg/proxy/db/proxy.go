@@ -229,7 +229,8 @@ func (p *Proxy) buildDSN() (string, string, error) {
 			sslMode = "disable"
 		}
 		dsn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-			p.config.Host, p.config.Port, username, password, p.config.Database, sslMode)
+			p.config.Host, p.config.Port, quotePostgresValue(username), quotePostgresValue(password),
+			quotePostgresValue(p.config.Database), sslMode)
 		return dsn, "pgx", nil
 
 	case "mysql":
@@ -284,6 +285,14 @@ func (p *Proxy) buildDSN() (string, string, error) {
 	default:
 		return "", "", fmt.Errorf("unsupported database type: %s", p.dbType)
 	}
+}
+
+// quotePostgresValue quotes a value of a keyword/value connection string. Unquoted, a
+// space ends the value, a backslash is dropped, and an empty one takes the next option.
+// The whitespace around a value goes, as it did unquoted: stored secrets often end in a newline.
+func quotePostgresValue(v string) string {
+	v = strings.Trim(v, " \t\n\r\v\f")
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(v) + "'"
 }
 
 // dsnQueryParams extracts query parameters from a DSN URL for logging (no credentials).
