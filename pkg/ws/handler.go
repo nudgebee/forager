@@ -349,8 +349,13 @@ func (h *Handler) handleLegacyRequest(ctx context.Context, msg []byte, requestID
 // localOnlyConfigKeys may only be set in the agent's own config file, never by
 // a server push. host_key_policy=accept-new makes the agent write to
 // known_hosts_file; allowing that from a push would let the server choose a
-// path the agent appends to.
-var localOnlyConfigKeys = []string{"host_key_policy"}
+// path the agent appends to. local_read_only is the read_only line of that
+// file (see configureDatasource): a pushed read_only means something else, and
+// must not be taken for it.
+var localOnlyConfigKeys = []string{"host_key_policy", "local_read_only"}
+
+// localIDPrefix marks the datasources of the agent's own config file.
+const localIDPrefix = "local:"
 
 // stripLocalOnlyConfig drops keys a server push must not set, so a pushed
 // datasource keeps the default (strict) host key policy.
@@ -462,6 +467,7 @@ const (
 	errCodeSecretRefDenied = "secret_ref_not_allowed"
 	errCodeBadCredentials  = "bad_credentials"
 	errCodeProbeFailed     = "probe_failed"
+	errCodeLocalDatasource = "local_datasource"
 )
 
 // tearDownOnFailure are failures that mean the pushed credentials cannot be
@@ -738,7 +744,7 @@ func (h *Handler) handleConfigSync(ctx context.Context, msg []byte, requestID st
 	fail := func(ds pushedDatasource, code string, err error, changed bool) {
 		h.logger.Error("datasource not applied", "datasource_id", ds.ID, "type", ds.Type, "error_code", code, "err", err)
 		results = append(results, datasourceResult{ID: ds.ID, Status: "error", ErrorCode: code, Error: err.Error()})
-		if strings.HasPrefix(ds.ID, "local:") {
+		if strings.HasPrefix(ds.ID, localIDPrefix) {
 			return
 		}
 		if !changed && !tearDownOnFailure[code] {
@@ -777,6 +783,12 @@ func (h *Handler) handleConfigSync(ctx context.Context, msg []byte, requestID st
 	}
 
 	for _, ds := range push.Datasources {
+		// Registering it would replace the datasource of the agent's own config
+		// file, and with it that file's read_only.
+		if strings.HasPrefix(ds.ID, localIDPrefix) {
+			fail(ds, errCodeLocalDatasource, errors.New("a datasource of the agent's own config file cannot be replaced by a push"), false)
+			continue
+		}
 		newIDs[ds.ID] = true
 
 		creds, toStore, code, err := h.resolveCredentials(ctx, ds)
@@ -853,14 +865,14 @@ func (h *Handler) handleConfigSync(ctx context.Context, msg []byte, requestID st
 	// that never registered. Locally-configured datasources (prefixed with
 	// "local:") are never removed by cloud sync.
 	for _, id := range h.registry.All() {
-		if !newIDs[id] && !strings.HasPrefix(id, "local:") {
+		if !newIDs[id] && !strings.HasPrefix(id, localIDPrefix) {
 			h.logger.Info("removing datasource not in config", "id", id)
 			h.registry.Remove(id) // nolint:errcheck
 			h.setRegisteredBinding(id, "")
 		}
 	}
 	for _, id := range h.credStore.IDs() {
-		if !newIDs[id] && !strings.HasPrefix(id, "local:") {
+		if !newIDs[id] && !strings.HasPrefix(id, localIDPrefix) {
 			if err := h.credStore.Delete(id); err != nil {
 				h.logger.Error("failed to delete stored credentials", "datasource_id", id, "err", err)
 			}

@@ -53,6 +53,9 @@ type DatasourceInventoryItem struct {
 	Type      string `json:"type"`
 	ProxyType string `json:"proxy_type"`
 	Name      string `json:"name"`
+	// ReadOnly is the datasource's read_only line in the agent's own config
+	// file, left out when it has none.
+	ReadOnly *bool `json:"read_only,omitempty"`
 }
 
 // InventoryReportFunc returns the list of locally configured datasources.

@@ -61,6 +61,32 @@ azure:
   client_id: ...
 ```
 
+### `read_only`
+
+A datasource in this file can say whether data may be changed through it:
+
+```yaml
+datasources:
+  - name: orders-db
+    type: postgresql
+    host: db.internal
+    read_only: true
+```
+
+Write `true` or `false`, without quotes; the forager does not start with anything else, or with an empty value. A key spelled `readonly` or `read-only` is ignored, with a warning at start. The value is reported to Nudgebee when the forager connects, and a config push cannot change it.
+
+| Type | What `read_only: true` does in the forager |
+|---|---|
+| `postgresql` | Every query runs in a read-only transaction, so the database refuses a change. `db_execute` is refused |
+| `mysql` (also MariaDB) | The same, and a query must start with `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `DESC`, `EXPLAIN`, `TABLE` or `VALUES`. Others, such as `CALL`, can end the read-only transaction and are refused |
+| `mssql`, `oracle`, `clickhouse` | `db_execute` is refused. `db_query` is not checked, so use a login that can only read |
+| `redis`, `kafka`, `argocd`, `rabbitmq` | Nothing new: these only serve reads, also with `read_only: false` |
+| Others | Nothing. Use a login that can only read |
+
+This does not stop everything a powerful login can do. On PostgreSQL, a superuser can still run `COPY ... TO PROGRAM` or read server files. On MySQL, a login that has the right can still write a file with `SELECT ... INTO OUTFILE`, and on Amazon Aurora call other services, such as Lambda, from a `SELECT`. A login that can only read is the safest choice for every type.
+
+The forager logs a warning at start for a type it cannot fully hold to `read_only: true`.
+
 ## Environment Variables
 
 All config values can be set via `NB_` prefixed env vars:

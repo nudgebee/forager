@@ -59,6 +59,9 @@ func (p *Proxy) Configure(config map[string]any, creds map[string]string) error 
 
 	saramaCfg := sarama.NewConfig()
 	saramaCfg.Version = sarama.V2_6_0_0
+	// This proxy only reads. By default, asking about a topic that does not
+	// exist lets the broker create it.
+	saramaCfg.Metadata.AllowAutoTopicCreation = false
 
 	if cfg.TLSEnabled {
 		saramaCfg.Net.TLS.Enable = true
