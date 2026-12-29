@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- When the relay refuses the agent's login (HTTP 401, 403 or 429), the wait between retries
+  now grows to up to 5 minutes instead of 10 seconds, and the log says to check the access
+  key and secret. Other connection failures are retried as quickly as before.
+- `redis_command` runs more read commands, among them `HGET`, `HMGET`, `HKEYS`, `SISMEMBER`,
+  `ZSCORE`, `LINDEX`, `XRANGE` and `PING`. `CLIENT`, `CLUSTER`, `MEMORY`, `OBJECT` and
+  `SLOWLOG` now run only with a subcommand that reads, so `CLIENT KILL`, `CLUSTER RESET` and
+  `SLOWLOG RESET` are refused. `HGETALL` and `MEMORY STATS` replies from Redis 6 and later are
+  returned by every build.
+- Testing an MCP server before it is saved can now contact it: when Nudgebee sends
+  `connection_test: true`, the test makes the `initialize` handshake and fails when nothing
+  answers, when the credentials are refused, or when the URL is not an MCP server. Before, any
+  well-formed URL passed. The test result of an http-proxy or MCP datasource says whether a
+  request proved the connection (`checked`).
 - SSH host key algorithms are pinned to the key types known_hosts (or `host_key`) holds for
   the host. A known_hosts with only a host's ed25519 key, as OpenSSH writes it, no longer
   fails as a key mismatch because x/crypto negotiated ECDSA.
@@ -19,6 +32,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pack_public_key` as missing. `inventory --pack-key` is optional to match.
 
 ### Added
+
+- Local datasource types `argocd` and `rabbitmq` on the http proxy, so Argo CD and the
+  RabbitMQ management API on a private network can be reached with no Kubernetes agent.
+  They are read-only, and forager enforces that itself:
+  - only `GET` and `HEAD` are sent;
+  - for Argo CD, `stream` paths and `refresh` / `follow` query parameters are refused,
+    checked after decoding;
+  - replies are capped at 8 MiB;
+  - a pushed `probe` must pass the same rule, or the datasource fails to configure.
+
+  Each type has a health check that needs a working credential: RabbitMQ
+  `GET /api/whoami`, Argo CD `GET /api/v1/session/userinfo` with `loggedIn: true`.
+  Refused requests and oversized replies carry `error_code` `request_refused` and
+  `response_too_large`.
 
 - Content pack `linux-inventory-v3.yaml`: v2 plus `cpu-arch`, `cpu-flags` and `processes`
   (process names and boolean or numeric JVM `-XX:` flags, filtered on the host). It is a
@@ -44,7 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an operator decision on the host.
 - `http-proxy` credential probes can be a POST with a fixed JSON `body` (`probe.method`,
   `probe.body`), for providers whose credential check is a POST, such as Dynatrace's
-  DQL `query:verify`. A probe without a method is a GET, as before.
+  DQL `query:verify`. A probe without a method is a GET, as before. A JSON body that does
+  not parse is refused at configure time.
 - `db_query` takes `read_only: true`, which runs the statement in a read-only transaction
   (`BEGIN READ ONLY` on PostgreSQL, `START TRANSACTION READ ONLY` on MySQL) so the database
   itself refuses a write, and echoes `read_only: true` in the response. Other database types
@@ -92,6 +120,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at the top level, per-job escalation only where needed.
 
 ### Fixed
+- A PostgreSQL datasource connects when its user, password or database name has a space or a
+  backslash, or starts with a quote. Before, the connection failed, and with a space the error
+  showed the part of the password after it. A value saved with quotes around it or with
+  backslash escapes to work around this must now be saved as it really is.
+- A reply over 64 KB from an MCP server that answers as an event stream is returned whole.
+  Before, the call failed with `bufio.Scanner: token too long`.
+- Go 1.26.12 and `golang.org/x/net` v0.64.0 (with `golang.org/x/crypto` v0.60.0), for GO-2026-7039,
+  GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http`, `mime/multipart` and `x/net`.
 - `mcp-proxy` no longer sends a datasource's credentials to another server: it follows a
   redirect only within the origin of the request that started it (or to that server's
   `https://` upgrade), where before a redirect to any host kept custom headers such as

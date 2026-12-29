@@ -39,7 +39,9 @@ sequenceDiagram
 
 **Integration errors:** Each entry in the health report carries `status`, and while `status` is `"error"` also `error` and `error_class` (`datasource_integration_failure` or `ssh_integration_failure`). Errors come from failed health checks and from proxied requests that fail with a connectivity or authentication error (kept for up to 15 minutes, cleared by the next successful request or when the datasource is re-registered or removed). Caller mistakes (bad SQL, disallowed commands, invalid input) and cancelled requests are not reported. Messages are redacted on a best-effort basis before entering the report (credentials, bearer tokens, private keys, IP addresses, `host:port`, and hosts named after `lookup`/`dial`) and truncated to 512 chars; a bare hostname or username in free-form text may not be caught. The raw error is still returned in the response to the failing request itself. Once the integration recovers, the next report simply omits the error.
 
-**Auto-reconnect:** On disconnect, the agent reconnects with exponential backoff (3s → 6s → 12s → ... → 30s max).
+**Auto-reconnect:** On disconnect, the agent reconnects after a random wait of up to 3s. The limit doubles with each failed attempt, up to 10s, and starts over once a session has held for 10s.
+
+If the relay refuses the login (HTTP 401, 403 or 429), the limit keeps doubling up to 5 minutes, and the log says `relay refused the login, check the access key and secret`. The agent keeps trying, so a key that is made valid again on the server works within 5 minutes; restart the agent to connect at once.
 
 ## Config Sync
 
