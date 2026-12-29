@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -199,27 +198,26 @@ func (p *Proxy) buildRequestBody(req *proxy.ActionRequest) ([]byte, error) {
 }
 
 // parseSSE collects the "data:" lines of an SSE-framed response into one
-// JSON-RPC payload, falling back to the raw body when there are none.
-func parseSSE(respBody []byte) (string, error) {
+// JSON-RPC payload, falling back to the raw body when there are none. A line has
+// no limit of its own: a server sends a whole result on one line, and the body
+// is already in memory.
+func parseSSE(respBody []byte) string {
 	var result strings.Builder
-	scanner := bufio.NewScanner(bytes.NewReader(respBody))
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.HasPrefix(line, "data: ") {
-			data := strings.TrimPrefix(line, "data: ")
-			if data == "[DONE]" {
-				break
-			}
-			result.WriteString(data)
+	for line := range bytes.Lines(respBody) {
+		data, ok := bytes.CutPrefix(bytes.TrimRight(line, "\r\n"), []byte("data:"))
+		if !ok {
+			continue
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		return "", fmt.Errorf("reading MCP SSE stream: %w", err)
+		data = bytes.TrimPrefix(data, []byte(" ")) // the space is optional in SSE
+		if string(data) == "[DONE]" {
+			break
+		}
+		result.Write(data)
 	}
 	if result.Len() == 0 {
-		return string(respBody), nil
+		return string(respBody)
 	}
-	return result.String(), nil
+	return result.String()
 }
 
 func (p *Proxy) handleStdio(ctx context.Context, req *proxy.ActionRequest) (*proxy.ActionResponse, error) {
