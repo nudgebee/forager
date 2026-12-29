@@ -45,7 +45,7 @@ RUN OCI_DIR=$(ls -d /opt/oracle/instantclient_* | head -1) && \
 RUN chmod +x /app/nudgebee-forager
 
 
-FROM registry.access.redhat.com/ubi9/ubi-minimal:1797957565@sha256:ef035740c07083958046691de352cf88de710866187d28116e9616afb55e8215 AS release-stage
+FROM registry.access.redhat.com/ubi9/ubi-minimal:1798011059@sha256:66d1fdeeb28ccb47a769750494fddba2b23ddbca7dc3958f67ede3ff1d501b3d AS release-stage
 
 ARG VERSION=dev
 ARG IMAGE_RELEASE=1
