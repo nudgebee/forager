@@ -21,6 +21,12 @@ updates:
     labels:
       - dependencies
       - ci
+    groups:
+      # CodeQL fails when init and analyze run different versions, and Dependabot
+      # otherwise opens a separate PR for each sub-action.
+      codeql-action:
+        patterns:
+          - github/codeql-action*
 
   - package-ecosystem: docker
     directory: /
