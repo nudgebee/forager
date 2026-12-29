@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -247,5 +248,64 @@ datasources:
 	}
 	if _, err := os.Stat(filepath.Join(dir, "known_hosts")); err != nil {
 		t.Errorf("accept-new did not create known_hosts_file: %v", err)
+	}
+}
+
+// The inventory reports each local datasource's type, which the server turns
+// into an integration of that type, so Argo CD and RabbitMQ must keep theirs.
+func TestConfigureDatasource_ArgoCDAndRabbitMQ(t *testing.T) {
+	dir := t.TempDir()
+	yaml := fmt.Sprintf(`relay_url: wss://relay.example/register
+access_key: k
+access_secret: s
+data_dir: %s
+
+datasources:
+  - name: argocd-prod
+    type: argocd
+    url: https://argocd.internal
+    credential_source: local
+    credentials:
+      auth_type: bearer
+      bearer_token: tok
+  - name: rabbit-prod
+    type: rabbitmq
+    url: http://rabbit.internal:15672
+    credential_source: local
+    credentials:
+      auth_type: basic
+      username: monitor
+      password: pw
+`, dir)
+	cfgPath := filepath.Join(dir, "forager.yaml")
+	if err := os.WriteFile(cfgPath, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("loading config: %v", err)
+	}
+	registry := proxy.NewRegistry()
+	defer registry.CloseAll()
+	logger := slog.New(slog.DiscardHandler)
+	for _, ds := range cfg.Datasources {
+		configureDatasource(logger, registry, nil, false, ds)
+	}
+
+	entries := registry.List()
+	for id, wantType := range map[string]string{"local:argocd-prod": "argocd", "local:rabbit-prod": "rabbitmq"} {
+		entry, ok := entries[id]
+		if !ok {
+			t.Fatalf("%s not registered; registry = %v", id, registry.All())
+		}
+		if entry.Type != wantType || entry.ProxyType != "http-proxy" {
+			t.Errorf("%s: type=%q proxy_type=%q, want %q on http-proxy", id, entry.Type, entry.ProxyType, wantType)
+		}
+	}
+
+	p, _ := registry.Get("local:argocd-prod")
+	_, err = p.HandleRequest(context.Background(), &proxy.ActionRequest{Method: "POST", URL: "/api/v1/applications/a/sync"})
+	if !errors.Is(err, proxy.ErrRequestRefused) {
+		t.Fatalf("a local argocd datasource must refuse writes, got %v", err)
 	}
 }

@@ -5,12 +5,14 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -924,6 +926,41 @@ func TestHandler_DatasourceNotFound_ErrorCode(t *testing.T) {
 	}
 }
 
+func TestHandler_ReadOnlyDatasource_ErrorCodes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(make([]byte, 2000))
+	}))
+	defer srv.Close()
+
+	h := newTestHandler(t)
+	p := httpproxy.New(testLogger())
+	if err := p.Configure(map[string]any{"base_url": srv.URL, "datasource_type": "argocd", "max_response_bytes": 1000}, nil); err != nil {
+		t.Fatal(err)
+	}
+	h.registry.Register("local:argocd-prod", proxy.DatasourceEntry{ID: "local:argocd-prod", Type: "argocd", ProxyType: "http-proxy"}, p)
+
+	tests := []struct {
+		name, method, url, code string
+	}{
+		{"write refused", "POST", "/api/v1/applications/a/sync", proxy.ErrCodeRequestRefused},
+		{"reply too large", "GET", "/api/v1/applications", proxy.ErrCodeResponseTooLarge},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := `{"request_id":"r","datasource_id":"local:argocd-prod","action":"http_request","method":"` + tt.method + `","url":"` + tt.url + `"}`
+			resp, err := h.HandleMessage(context.Background(), []byte(msg))
+			if err != nil {
+				t.Fatalf("HandleMessage: %v", err)
+			}
+			var r proxy.ActionResponse
+			_ = json.Unmarshal(resp, &r)
+			if r.StatusCode != 500 || r.ErrorCode != tt.code {
+				t.Fatalf("got status=%d code=%q data=%s", r.StatusCode, r.ErrorCode, r.Data)
+			}
+		})
+	}
+}
+
 func TestHandler_LegacyHTTP_AmbiguousDatasource(t *testing.T) {
 	h := newTestHandler(t)
 	h.registry.Register("a", proxy.DatasourceEntry{ID: "a", ProxyType: "http-proxy"}, &fakeProxy{proxyType: "http-proxy"})
@@ -1111,6 +1148,81 @@ func TestHandler_TestDatasourceConfig_RunsProbe(t *testing.T) {
 	if err != nil || !strings.Contains(string(resp), `"success":true`) {
 		t.Fatalf("probe:null should stay configure-only: %s %v", resp, err)
 	}
+}
+
+// The pre-save test of an MCP server contacts it when Nudgebee asks, and the
+// result says whether a request proved the connection.
+func TestHandler_TestDatasourceConfig_MCP(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if r.Header.Get("X-Test-Key") != "good" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":0,"result":{}}`))
+	}))
+	defer srv.Close()
+	dead := httptest.NewServer(http.NotFoundHandler())
+	dead.Close()
+
+	h := newTestHandler(t)
+	for _, tt := range []struct {
+		name, url, key, source, ask string
+		want                        string // success/checked/error_code
+		wantHits                    int
+	}{
+		{"right key", srv.URL, "good", "cloud_push", `,"connection_test":true`, "true/true/", 1},
+		{"wrong key", srv.URL, "wrong", "cloud_push", `,"connection_test":true`, "false/true/" + errCodeBadCredentials, 1},
+		{"nothing listens", dead.URL, "good", "cloud_push", `,"connection_test":true`, "false/true/" + errCodeProbeFailed, 0},
+		{"not asked", srv.URL, "wrong", "cloud_push", "", "true/false/", 0},
+		{"credentials kept on the agent", srv.URL, "wrong", "local", `,"connection_test":true`, "true/false/", 1},
+		{"local, nothing listens", dead.URL, "good", "local", `,"connection_test":true`, "false/true/" + errCodeProbeFailed, 0},
+		{"metadata address", "http://169.254.169.254/mcp", "good", "cloud_push", `,"connection_test":true`, "false/<nil>/" + errCodeConfigureFailed, 0},
+	} {
+		hits = 0
+		r := testConfig(t, h, `{"type":"mcp","proxy_type":"mcp-proxy","config":{"url":"`+tt.url+`","auth_type":"custom_header"`+tt.ask+`},`+
+			`"credentials":{"custom_header_name":"X-Test-Key","custom_header_value":"`+tt.key+`"},"credential_source":"`+tt.source+`"}`)
+		if r != tt.want || hits != tt.wantHits {
+			t.Errorf("%s: got %s with %d requests, want %s with %d", tt.name, r, hits, tt.want, tt.wantHits)
+		}
+	}
+}
+
+// An http-proxy without a probe sends nothing, and the result says so.
+func TestHandler_TestDatasourceConfig_HTTPChecked(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	h := newTestHandler(t)
+	base := `{"type":"grafana_tempo","proxy_type":"http-proxy","credential_source":"cloud_push","config":{"base_url":"` + srv.URL + `"`
+	if r := testConfig(t, h, base+`,"probe":{"path":"/x"}}}`); r != "true/true/" {
+		t.Errorf("with a probe: %s", r)
+	}
+	if r := testConfig(t, h, base+`}}`); r != "true/false/" {
+		t.Errorf("without a probe: %s", r)
+	}
+}
+
+// testConfig runs a pre-save test and returns "success/checked/error_code".
+func testConfig(t *testing.T, h *Handler, datasource string) string {
+	t.Helper()
+	resp, err := h.HandleMessage(context.Background(), []byte(`{"action":"test_datasource_config","request_id":"r","datasource":`+datasource+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r struct {
+		Success   bool   `json:"success"`
+		Checked   *bool  `json:"checked"`
+		ErrorCode string `json:"error_code"`
+	}
+	if err := json.Unmarshal(resp, &r); err != nil {
+		t.Fatal(err)
+	}
+	checked := "<nil>"
+	if r.Checked != nil {
+		checked = strconv.FormatBool(*r.Checked)
+	}
+	return fmt.Sprintf("%t/%s/%s", r.Success, checked, r.ErrorCode)
 }
 
 // http-proxy datasources may only resolve allow-listed secret refs; other
