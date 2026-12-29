@@ -1,9 +1,9 @@
 # The Go toolchain comes from the official image: Red Hat's go-toolset has no 1.27.4 yet,
 # and 1.27.4 carries security fixes in cgo and net/http. The build itself runs on UBI 9,
 # so the cgo binary links against the same glibc as the runtime image.
-FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS go-dist
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS go-dist
 
-FROM registry.access.redhat.com/ubi9/go-toolset:1.27.3-1795042432@sha256:51eef2836e5223c41577757c30544fbfb3f0710f3436b70b82d2195e35fcb743 AS build-stage
+FROM registry.access.redhat.com/ubi9/go-toolset:1797913622@sha256:e4d929b06a0eb3388e3cd3ffa031f405e3c42426e1b04d3641dae07b89abd195 AS build-stage
 COPY --from=go-dist /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:$PATH
 # Always compile with the copied Go, never an auto-downloaded toolchain.
@@ -45,7 +45,7 @@ RUN OCI_DIR=$(ls -d /opt/oracle/instantclient_* | head -1) && \
 RUN chmod +x /app/nudgebee-forager
 
 
-FROM registry.access.redhat.com/ubi9/ubi-minimal:9.8-1794186349@sha256:f26ef64172ea61f5ac5ba4be8c5c738bf8760b22b3e5148ce7b40f7308ab32db AS release-stage
+FROM registry.access.redhat.com/ubi9/ubi-minimal:1797957565@sha256:ef035740c07083958046691de352cf88de710866187d28116e9616afb55e8215 AS release-stage
 
 ARG VERSION=dev
 ARG IMAGE_RELEASE=1
