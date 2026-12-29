@@ -1,12 +1,17 @@
 package redis
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
+	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/redis/go-redis/v9"
 
 	"nudgebee/forager/pkg/proxy"
 )
@@ -75,15 +80,6 @@ func TestProxy_Command_NotAllowed(t *testing.T) {
 	}
 }
 
-func TestProxy_Command_Allowed(t *testing.T) {
-	// GET is allowed, but will fail without a client — that's fine, we're testing the whitelist
-	for _, cmd := range []string{"GET", "get", "INFO", "DBSIZE", "KEYS"} {
-		if cmdLower := cmd; !readOnlyCommands[strings.ToLower(strings.Fields(cmdLower)[0])] {
-			t.Errorf("expected %s to be in whitelist", cmd)
-		}
-	}
-}
-
 func TestParseRedisInfo(t *testing.T) {
 	input := `# Server
 redis_version:7.0.0
@@ -104,21 +100,105 @@ connected_clients:10
 	}
 }
 
-func TestReadOnlyCommands(t *testing.T) {
-	allowed := []string{"get", "mget", "keys", "scan", "type", "ttl", "pttl",
-		"exists", "dbsize", "info", "slowlog", "client", "memory", "cluster"}
-	for _, cmd := range allowed {
-		if !readOnlyCommands[cmd] {
-			t.Errorf("expected %s to be in readOnlyCommands", cmd)
+func TestCheckReadOnly(t *testing.T) {
+	for _, line := range []string{
+		"GET k", "get k", "HGET h f", "HMGET h f g", "HKEYS h", "SISMEMBER s m", "ZSCORE z m",
+		"LINDEX l 0", "XRANGE s - +", "PING", "INFO", "DBSIZE", "CLIENT LIST", "client list",
+		"CLUSTER NODES", "MEMORY USAGE k", "OBJECT ENCODING k", "SLOWLOG GET 10", "XINFO STREAM s",
+	} {
+		if err := checkLine(line); err != nil {
+			t.Errorf("%s: expected it to be allowed, got %v", line, err)
 		}
 	}
+	for _, line := range []string{
+		"SET k v", "DEL k", "HSET h f v", "FLUSHALL", "CONFIG GET requirepass", "EVAL x 0",
+		"CLIENT", "CLIENT KILL TYPE normal", "CLIENT PAUSE 1000", "CLIENT REPLY OFF",
+		"CLUSTER RESET", "CLUSTER FAILOVER", "SLOWLOG RESET", "MEMORY PURGE",
+	} {
+		if err := checkLine(line); err == nil {
+			t.Errorf("%s: expected it to be refused", line)
+		}
+	}
+	if err := checkReadOnly("CLIENT", []any{float64(1)}); err == nil {
+		t.Error("expected a subcommand that is not text to be refused")
+	}
+}
 
-	disallowed := []string{"del", "set", "flushdb", "flushall", "config"}
-	for _, cmd := range disallowed {
-		if readOnlyCommands[cmd] {
-			t.Errorf("expected %s to NOT be in readOnlyCommands", cmd)
-		}
+func checkLine(line string) error {
+	words := strings.Fields(line)
+	args := make([]any, 0, len(words))
+	for _, w := range words[1:] {
+		args = append(args, w)
 	}
+	return checkReadOnly(words[0], args)
+}
+
+// A map reply is what HGETALL returns over RESP3, the protocol go-redis picks
+// on Redis 6 and later.
+func TestProxy_Command_MapReply(t *testing.T) {
+	p := New(testLogger())
+	client := redis.NewClient(&redis.Options{Addr: serveReply(t, "%2\r\n$1\r\na\r\n$1\r\n1\r\n$1\r\nb\r\n,inf\r\n")})
+	defer func() { _ = client.Close() }()
+
+	resp, err := p.handleCommand(context.Background(), client, &proxy.ActionRequest{
+		Params: map[string]any{"command": "HGETALL", "args": []any{"h"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"result":{"a":"1","b":"+Inf"}}`; resp.Data != want {
+		t.Errorf("got %v, want %s", resp.Data, want)
+	}
+}
+
+// serveReply runs a server that answers HGETALL with reply and refuses the
+// commands the client sends while connecting, which go-redis tolerates.
+func serveReply(t *testing.T, reply string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				r := bufio.NewReader(conn)
+				for {
+					var n int
+					if _, err := fmt.Fscanf(r, "*%d\r\n", &n); err != nil {
+						return
+					}
+					var name string
+					for i := range n {
+						if _, err := r.ReadString('\n'); err != nil { // $<length>
+							return
+						}
+						word, err := r.ReadString('\n')
+						if err != nil {
+							return
+						}
+						if i == 0 {
+							name = strings.ToLower(strings.TrimSpace(word))
+						}
+					}
+					out := "-ERR unknown command\r\n"
+					if name == "hgetall" {
+						out = reply
+					}
+					if _, err := conn.Write([]byte(out)); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String()
 }
 
 func TestBuildRedisOptions_TLS(t *testing.T) {
