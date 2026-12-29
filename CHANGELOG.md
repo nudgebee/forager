@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- When the relay refuses the agent's login (HTTP 401, 403 or 429), the wait between retries
+  now grows to up to 5 minutes instead of 10 seconds, and the log says to check the access
+  key and secret. Other connection failures are retried as quickly as before.
 - `redis_command` runs more read commands, among them `HGET`, `HMGET`, `HKEYS`, `SISMEMBER`,
   `ZSCORE`, `LINDEX`, `XRANGE` and `PING`. `CLIENT`, `CLUSTER`, `MEMORY`, `OBJECT` and
   `SLOWLOG` now run only with a subcommand that reads, so `CLIENT KILL`, `CLUSTER RESET` and
@@ -117,6 +120,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at the top level, per-job escalation only where needed.
 
 ### Fixed
+- A PostgreSQL datasource connects when its user, password or database name has a space or a
+  backslash, or starts with a quote. Before, the connection failed, and with a space the error
+  showed the part of the password after it. A value saved with quotes around it or with
+  backslash escapes to work around this must now be saved as it really is.
 - A reply over 64 KB from an MCP server that answers as an event stream is returned whole.
   Before, the call failed with `bufio.Scanner: token too long`.
 - Go 1.26.12 and `golang.org/x/net` v0.64.0 (with `golang.org/x/crypto` v0.60.0), for GO-2026-7039,
