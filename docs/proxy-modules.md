@@ -27,7 +27,7 @@ Supports PostgreSQL, MySQL, MSSQL, ClickHouse, Oracle. Opens a connection pool, 
 **Config:** `host`, `port`, `database`, `db_type`
 **Creds:** `username`, `password`
 
-`read_only: true` runs a PostgreSQL or MySQL query in a read-only transaction. On MySQL and MariaDB the query must also start with `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `DESC`, `EXPLAIN`, `TABLE` or `VALUES`. A request can ask for it, and in local YAML it holds for every query of that datasource; see [`read_only`](configuration.md#read_only).
+`read_only: true` runs a PostgreSQL or MySQL query in a read-only transaction. On MySQL and MariaDB the query must also start with `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `DESC`, `EXPLAIN`, `TABLE` or `VALUES`. A ClickHouse query must start with `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `DESC`, `EXPLAIN` or `EXISTS`, and runs with the `readonly = 1` setting, unless the login is read-only already. A request can ask for it, and in local YAML it holds for every query of that datasource; see [`read_only`](configuration.md#read_only).
 
 ## HTTP Proxy (`http-proxy`)
 

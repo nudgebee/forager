@@ -132,10 +132,12 @@ func (a *app) run(ctx context.Context) error {
 
 // enforcesReadOnly reports whether the forager itself fully keeps a datasource of
 // this type from changing data under read_only: PostgreSQL and MySQL through a
-// read-only transaction, the others because they only ever serve reads.
+// read-only transaction, ClickHouse through its readonly setting, MySQL and
+// ClickHouse also by the first word of a query, the others because they only
+// ever serve reads.
 func enforcesReadOnly(dsType string) bool {
 	switch dsType {
-	case "postgresql", "mysql", "redis", "kafka", "argocd", "rabbitmq":
+	case "postgresql", "mysql", "clickhouse", "redis", "kafka", "argocd", "rabbitmq":
 		return true
 	}
 	return false

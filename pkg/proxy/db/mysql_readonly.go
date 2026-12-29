@@ -18,10 +18,11 @@ var mysqlReads = map[string]bool{
 
 var errNotAMySQLRead = errors.New("a read-only query on MySQL must start with SELECT, WITH, SHOW, DESCRIBE, DESC, EXPLAIN, TABLE or VALUES")
 
-// mysqlVerb returns the first word of query in upper case, after any comments
-// and opening parentheses. It returns "" for a /*! or /*M! comment, because the
-// server runs what is inside.
-func mysqlVerb(query string) string {
+// firstWord returns the first word of query in upper case, after any comments and
+// opening parentheses. It returns "" for a /*! or /*M! comment, because MySQL and
+// MariaDB run what is inside. With nested, it also returns "" for a comment with
+// another /* in it, because the server ends that one later.
+func firstWord(query string, nested bool) string {
 	for {
 		query = strings.TrimLeft(query, " \t\r\n(")
 		var end string
@@ -41,8 +42,9 @@ func mysqlVerb(query string) string {
 			}
 			return strings.ToUpper(query[:i])
 		}
-		_, rest, found := strings.Cut(query, end)
-		if !found {
+		comment, rest, found := strings.Cut(query, end)
+		// A comment that ends in a slash holds a /*/, which opens another one.
+		if !found || nested && end == "*/" && (strings.Contains(comment, "/*") || strings.HasSuffix(comment, "/")) {
 			return ""
 		}
 		query = rest

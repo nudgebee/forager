@@ -15,10 +15,12 @@ import (
 	"nudgebee/forager/pkg/proxy"
 )
 
-// fakeClickHouse answers every query with err and counts the closed connections.
+// fakeClickHouse answers every query with err, or with level as its only row, and
+// counts the queries and the closed connections.
 type fakeClickHouse struct {
-	err    error
-	closed int
+	err             error
+	level           string
+	closed, queries int
 }
 
 func (d *fakeClickHouse) Connect(context.Context) (driver.Conn, error) { return fakeCHConn{d}, nil }
@@ -30,7 +32,26 @@ func (c fakeCHConn) Prepare(string) (driver.Stmt, error) { return nil, errors.Ne
 func (c fakeCHConn) Begin() (driver.Tx, error)           { return nil, errors.New("not used") }
 func (c fakeCHConn) Close() error                        { c.d.closed++; return nil }
 func (c fakeCHConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	c.d.queries++
+	if c.d.level != "" {
+		return &levelRow{level: c.d.level}, nil
+	}
 	return nil, c.d.err
+}
+
+type levelRow struct {
+	level string
+	read  bool
+}
+
+func (r *levelRow) Columns() []string { return []string{"value"} }
+func (r *levelRow) Close() error      { return nil }
+func (r *levelRow) Next(dest []driver.Value) error {
+	if r.read {
+		return io.EOF
+	}
+	r.read, dest[0] = true, r.level
+	return nil
 }
 
 func TestProxy_HandleQuery_ClickHouseNoResult(t *testing.T) {
