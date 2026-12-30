@@ -17,7 +17,7 @@ require (
 	github.com/godror/godror v0.54.0
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
-	github.com/jackc/pgx/v5 v5.14.0
+	github.com/jackc/pgx/v5 v5.14.1
 	github.com/microsoft/go-mssqldb v1.12.0
 	github.com/pkg/sftp v1.13.13
 	github.com/redis/go-redis/v9 v9.24.1
