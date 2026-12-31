@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -20,7 +21,7 @@ import (
 )
 
 func TestProxy_HandleQuery_ReadOnlyUnsupportedType(t *testing.T) {
-	for _, dbType := range []string{"mssql", "clickhouse", "oracle"} {
+	for _, dbType := range []string{"mssql", "oracle"} {
 		t.Run(dbType, func(t *testing.T) {
 			p := New(dbType, testLogger())
 			// A nil pool: the refusal must come before anything is sent.
@@ -300,6 +301,8 @@ func TestProxy_ExplainReadOnly(t *testing.T) {
 		{"postgresql refused a change", true, refusedPG, true},
 		{"mysql refused a change", true, refusedMySQL, true},
 		{"not a read on mysql", true, errNotAMySQLRead, true},
+		{"clickhouse refused a change", true, &clickhouse.Exception{Code: 164}, true},
+		{"not a read on clickhouse", true, errNotAClickHouseRead, true},
 		{"another error", true, other, false},
 		{"the message asked for read_only, not the file", false, refusedPG, false},
 	} {
@@ -321,6 +324,7 @@ func TestProxy_HandleQuery_ReadOnly_MySQLFirstWord(t *testing.T) {
 		"SELECT/**/1":                  true,
 		"-- a note\n# more\n/* and */ WITH x AS (SELECT 1) SELECT * FROM x": true,
 		"SHOW TABLES":                            true,
+		"/* logs/* */ SELECT 1":                  true,
 		"explain select 1":                       true,
 		"TABLE t":                                true,
 		"DROP TABLE t":                           false,

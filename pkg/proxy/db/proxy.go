@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	_ "github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -500,19 +500,22 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 	// caller's own statement filter. Checked before the pool is touched, so a
 	// type that cannot honour it fails closed instead of running read-write.
 	readOnly, _ := req.Params["read_only"].(bool)
-	if readOnly && !supportsReadOnlyTx(p.dbType) {
+	if readOnly && !supportsReadOnly(p.dbType) {
 		return nil, fmt.Errorf("read_only is not supported for %s datasources", p.dbType)
 	}
-	if p.localReadOnly && supportsReadOnlyTx(p.dbType) {
+	if p.localReadOnly && supportsReadOnly(p.dbType) {
 		readOnly = true
 	}
-	if readOnly && p.dbType == "mysql" && !mysqlReads[mysqlVerb(query)] {
+	if readOnly && p.dbType == "mysql" && !mysqlReads[firstWord(query, false)] {
 		return nil, p.explainReadOnly(errNotAMySQLRead)
+	}
+	if readOnly && p.dbType == "clickhouse" && !isClickHouseRead(query) {
+		return nil, p.explainReadOnly(errNotAClickHouseRead)
 	}
 
 	var rows *sql.Rows
 	var err error
-	if readOnly {
+	if readOnly && p.dbType != "clickhouse" {
 		// A transaction, not SET SESSION: the setting ends with it, so a pooled
 		// connection never carries it into the next caller's query. Rolled back
 		// rather than committed — there is nothing to keep. Deferred before
@@ -530,6 +533,11 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 		}
 		// Deferred before rows.Close below, so it runs after it.
 		defer func() { _ = conn.Close() }()
+		if readOnly {
+			if ctx, err = clickHouseReadOnly(ctx, conn); err != nil {
+				return nil, fmt.Errorf("query execution failed: %w", err)
+			}
+		}
 		rows, err = conn.QueryContext(ctx, query, args...)
 		// The driver returns the bare io.EOF for a statement that ended without
 		// a result, such as an INSERT, and a wrapped one for a broken connection.
@@ -537,9 +545,13 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 			// It may have been a SET or USE, which the next caller must not get:
 			// database/sql closes a connection whose Raw callback returns this.
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-			data, _ := json.Marshal(map[string]any{
+			result := map[string]any{
 				"columns": []any{}, "rows": nil, "row_count": 0, "duration_ms": time.Since(start).Milliseconds(),
-			})
+			}
+			if readOnly {
+				result["read_only"] = true
+			}
+			data, _ := json.Marshal(result)
 			return &proxy.ActionResponse{StatusCode: 200, Data: string(data)}, nil
 		}
 	} else {
@@ -613,13 +625,13 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 	}, nil
 }
 
-// supportsReadOnlyTx reports whether the driver for dbType turns
-// sql.TxOptions{ReadOnly: true} into a read-only transaction on the server:
-// pgx sends BEGIN READ ONLY, go-sql-driver/mysql START TRANSACTION READ ONLY.
-// The others either reject the option or have no transactions to make
-// read-only, so they are refused rather than run read-write.
-func supportsReadOnlyTx(dbType string) bool {
-	return dbType == "postgresql" || dbType == "mysql"
+// supportsReadOnly reports whether the server of dbType can be made to refuse a
+// change for one query. pgx turns sql.TxOptions{ReadOnly: true} into BEGIN READ
+// ONLY and go-sql-driver/mysql into START TRANSACTION READ ONLY; ClickHouse has
+// a setting. MySQL and ClickHouse also need the check of the first word. The
+// others are refused rather than run read-write.
+func supportsReadOnly(dbType string) bool {
+	return dbType == "postgresql" || dbType == "mysql" || dbType == "clickhouse"
 }
 
 // localReadOnlyNote says where the rule comes from when a change is refused
@@ -634,8 +646,10 @@ func (p *Proxy) explainReadOnly(err error) error {
 	}
 	var pgErr *pgconn.PgError
 	var myErr *mysql.MySQLError
-	if errors.Is(err, errNotAMySQLRead) ||
-		(errors.As(err, &pgErr) && pgErr.Code == "25006") || (errors.As(err, &myErr) && myErr.Number == 1792) {
+	var chErr *clickhouse.Exception
+	if errors.Is(err, errNotAMySQLRead) || errors.Is(err, errNotAClickHouseRead) ||
+		(errors.As(err, &pgErr) && pgErr.Code == "25006") || (errors.As(err, &myErr) && myErr.Number == 1792) ||
+		(errors.As(err, &chErr) && chErr.Code == 164) {
 		return fmt.Errorf("%w %s", err, localReadOnlyNote)
 	}
 	return err

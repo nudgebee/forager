@@ -39,11 +39,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `db_query` with `read_only: true` now works on ClickHouse, which refused it before. The query
+  must start with `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `DESC`, `EXPLAIN` or `EXISTS`, and runs
+  with ClickHouse's `readonly = 1` setting, unless the login is read-only already. A read with a
+  `SETTINGS` clause, or from most table functions, such as `file()` and `url()`, is refused too.
 - `read_only` for a datasource in the agent's own config file. With `read_only: true`, every
-  PostgreSQL and MySQL query runs in a read-only transaction, and `db_execute` is refused for
-  every database. The value, `true` or `false`, is reported to Nudgebee with the datasource, and
-  a push cannot change it. The forager does not start with any other value, or with an empty one. For a type the forager cannot fully hold to it, a warning is logged
-  at start. Without the line, nothing changes.
+  PostgreSQL and MySQL query runs in a read-only transaction, ClickHouse runs only
+  reads, and `db_execute` is refused for every database. The value, `true` or `false`,
+  is reported to Nudgebee with the datasource, and a push cannot change it. The forager does not
+  start with any other value, or with an empty one. For a type the forager cannot fully hold to
+  it, a warning is logged at start. Without the line, nothing changes.
 - A config push that names a datasource of the agent's own config file (`local:` ids) is refused
   with `error_code` `local_datasource` instead of replacing that datasource.
 - Local datasource types `argocd` and `rabbitmq` on the http proxy, so Argo CD and the
