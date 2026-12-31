@@ -24,6 +24,8 @@ type MetadataCollector interface {
 
 Supports PostgreSQL, MySQL, MSSQL, ClickHouse, Oracle. Opens a connection pool, executes SQL queries, returns results as JSON.
 
+A result over 32 MiB fails with `error_code` `response_too_large`. The Redis proxy has the same limit for each reply.
+
 **Config:** `host`, `port`, `database`, `db_type`
 **Creds:** `username`, `password`
 

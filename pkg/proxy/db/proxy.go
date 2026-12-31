@@ -25,8 +25,10 @@ import (
 
 // Proxy is a generic database proxy supporting PostgreSQL, MySQL, MSSQL, ClickHouse, and Oracle.
 type Proxy struct {
+	configMu  sync.Mutex // serialises ConfigureContext, which connects without holding mu
 	mu        sync.RWMutex
 	pool      *sql.DB
+	closed    bool
 	dbType    string
 	config    Config
 	configRaw map[string]any
@@ -62,8 +64,74 @@ func New(dbType string, logger *slog.Logger) *Proxy {
 func (p *Proxy) Type() string { return "db-proxy" }
 
 func (p *Proxy) Configure(config map[string]any, creds map[string]string) error {
+	return p.ConfigureContext(context.Background(), config, creds)
+}
+
+// ConfigureContext is Configure, giving up when ctx ends or after 10 seconds.
+func (p *Proxy) ConfigureContext(ctx context.Context, config map[string]any, creds map[string]string) error {
+	p.configMu.Lock()
+	defer p.configMu.Unlock()
+
+	dsn, driverName, cfg, err := p.applyConfig(config, creds)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	pool, err := openPool(ctx, p.dbType, dsn, cfg.Host)
+	if err != nil {
+		return fmt.Errorf("opening db: %w", err)
+	}
+
+	pool.SetMaxOpenConns(cfg.MaxOpen)
+	pool.SetMaxIdleConns(cfg.MaxIdle)
+	pool.SetConnMaxLifetime(time.Duration(cfg.MaxLifetime) * time.Second)
+
+	// Test connection using a lightweight query. This avoids driver-specific
+	// issues with PingContext and validates the full connection path.
+	if err := probe(ctx, pool, p.dbType); err != nil {
+		_ = pool.Close()
+		if p.dbType == "oracle" {
+			p.logger.Error("oracle connection probe failed",
+				"host", cfg.Host, "port", cfg.Port,
+				"database", cfg.Database,
+				"driver", driverName,
+				"dsn_query", dsnQueryParams(dsn),
+				"err", err,
+			)
+		}
+		return fmt.Errorf("connection test failed: %w", err)
+	}
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.closed {
+		_ = pool.Close()
+		return errClosed
+	}
+	p.pool = pool
+	p.logger.Info("database connection established",
+		"type", p.dbType,
+		"host", cfg.Host,
+		"port", cfg.Port,
+		"database", cfg.Database,
+	)
+	return nil
+}
+
+var errClosed = errors.New("db proxy is closed")
+
+// applyConfig closes the current pool, stores the new configuration and returns
+// what is needed to connect with it.
+func (p *Proxy) applyConfig(config map[string]any, creds map[string]string) (dsn, driverName string, cfg Config, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.closed {
+		return "", "", cfg, errClosed
+	}
 
 	// Close existing pool
 	if p.pool != nil {
@@ -73,9 +141,8 @@ func (p *Proxy) Configure(config map[string]any, creds map[string]string) error 
 
 	// Parse config
 	configJSON, _ := json.Marshal(config)
-	var cfg Config
 	if err := json.Unmarshal(configJSON, &cfg); err != nil {
-		return fmt.Errorf("parsing db config: %w", err)
+		return "", "", cfg, fmt.Errorf("parsing db config: %w", err)
 	}
 
 	// Apply default port based on db type
@@ -114,51 +181,22 @@ func (p *Proxy) Configure(config map[string]any, creds map[string]string) error 
 	}
 	p.localReadOnly, _ = config["local_read_only"].(bool)
 
-	// Build DSN and open connection
-	dsn, driverName, err := p.buildDSN()
+	dsn, driverName, err = p.buildDSN()
 	if err != nil {
-		return fmt.Errorf("building DSN: %w", err)
+		return "", "", cfg, fmt.Errorf("building DSN: %w", err)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	pool, err := openPool(ctx, p.dbType, dsn, cfg.Host)
-	if err != nil {
-		return fmt.Errorf("opening db: %w", err)
-	}
-
-	pool.SetMaxOpenConns(cfg.MaxOpen)
-	pool.SetMaxIdleConns(cfg.MaxIdle)
-	pool.SetConnMaxLifetime(time.Duration(cfg.MaxLifetime) * time.Second)
-
-	// Test connection using a lightweight query. This avoids driver-specific
-	// issues with PingContext and validates the full connection path.
-	if err := safeProbe(ctx, pool, p.dbType); err != nil {
-		_ = pool.Close()
-		if p.dbType == "oracle" {
-			p.logger.Error("oracle connection probe failed",
-				"host", cfg.Host, "port", cfg.Port,
-				"database", cfg.Database,
-				"driver", driverName,
-				"dsn_query", dsnQueryParams(dsn),
-				"err", err,
-			)
-		}
-		return fmt.Errorf("connection test failed: %w", err)
-	}
-
-	p.pool = pool
-	p.logger.Info("database connection established",
-		"type", p.dbType,
-		"host", cfg.Host,
-		"port", cfg.Port,
-		"database", cfg.Database,
-	)
-	return nil
+	return dsn, driverName, cfg, nil
 }
 
-func (p *Proxy) HandleRequest(ctx context.Context, req *proxy.ActionRequest) (*proxy.ActionResponse, error) {
+func (p *Proxy) HandleRequest(ctx context.Context, req *proxy.ActionRequest) (resp *proxy.ActionResponse, err error) {
+	// A driver that panics on one reply must not take the whole process down.
+	defer func() {
+		if r := recover(); r != nil {
+			p.logger.Error("database driver panic", "action", req.Action, "panic", r, "stack", string(debug.Stack()))
+			resp, err = nil, fmt.Errorf("database driver panic: %v", r)
+		}
+	}()
+
 	p.mu.RLock()
 	pool := p.pool
 	p.mu.RUnlock()
@@ -194,6 +232,7 @@ func (p *Proxy) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	p.closed = true
 	if p.pool != nil {
 		err := p.pool.Close()
 		p.pool = nil
@@ -210,6 +249,26 @@ func probeQuery(dbType string) string {
 		return "SELECT 1"
 	default:
 		return "SELECT 1"
+	}
+}
+
+// probe is safeProbe that returns soon after ctx ends. The ClickHouse driver, for
+// one, ignores ctx while it waits for the server's hello. The attempt left behind
+// ends at the driver's own timeout, and the closed pool drops its connection.
+func probe(ctx context.Context, pool *sql.DB, dbType string) error {
+	done := make(chan error, 1)
+	go func() { done <- safeProbe(ctx, pool, dbType) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+	// Most often the driver is about to return too, with an error that says more.
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(500 * time.Millisecond):
+		return ctx.Err()
 	}
 }
 
@@ -579,8 +638,17 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 		}
 	}
 
-	// Scan rows
-	var resultRows [][]any
+	// Each row is encoded as it is read, so that a large result is refused before
+	// it fills the memory.
+	var out strings.Builder
+	columnsJSON, err := json.Marshal(columns)
+	if err != nil {
+		return nil, fmt.Errorf("encoding columns: %w", err)
+	}
+	out.WriteString(`{"columns":`)
+	out.Write(columnsJSON)
+	out.WriteString(`,"rows":`)
+
 	scanBuf := make([]any, len(colTypes))
 	scanPtrs := make([]any, len(colTypes))
 	for i := range scanBuf {
@@ -588,39 +656,57 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 	}
 
 	rowCount := 0
+	stopped := false
 	for rows.Next() {
 		if rowCount >= maxRows {
+			// Closing the rows of a live query reads the rest of them first.
+			// Only a read is cancelled: a write must run to its end.
+			if readOnly {
+				stopped = true
+				cancel()
+			}
 			break
 		}
 		if err := rows.Scan(scanPtrs...); err != nil {
 			return nil, fmt.Errorf("scanning row: %w", err)
 		}
-		row := make([]any, len(scanBuf))
-		copy(row, scanBuf)
-		textifyRow(row, typeNames)
-		resultRows = append(resultRows, row)
+		textifyRow(scanBuf, typeNames)
+		row, err := json.Marshal(scanBuf)
+		if err != nil {
+			return nil, fmt.Errorf("encoding row %d: %w", rowCount+1, err)
+		}
+		if out.Len()+len(row) > proxy.MaxResultBytes {
+			cancel() // as above
+			return nil, proxy.ErrResultTooLarge
+		}
+		if rowCount == 0 {
+			out.WriteByte('[')
+		} else {
+			out.WriteByte(',')
+		}
+		out.Write(row)
 		rowCount++
 	}
-	if err := rows.Err(); err != nil {
+	if err := rows.Err(); err != nil && !stopped {
 		return nil, fmt.Errorf("row iteration error: %w", p.explainReadOnly(err))
 	}
 
-	result := map[string]any{
-		"columns":     columns,
-		"rows":        resultRows,
-		"row_count":   rowCount,
-		"duration_ms": time.Since(start).Milliseconds(),
+	if rowCount == 0 {
+		out.WriteString("null")
+	} else {
+		out.WriteByte(']')
 	}
+	fmt.Fprintf(&out, `,"row_count":%d,"duration_ms":%d`, rowCount, time.Since(start).Milliseconds())
 	// Echoed so a caller can tell an agent that enforced read_only from an older
 	// one that ignored the parameter.
 	if readOnly {
-		result["read_only"] = true
+		out.WriteString(`,"read_only":true`)
 	}
+	out.WriteByte('}')
 
-	data, _ := json.Marshal(result)
 	return &proxy.ActionResponse{
 		StatusCode: 200,
-		Data:       string(data),
+		Data:       out.String(),
 	}, nil
 }
 

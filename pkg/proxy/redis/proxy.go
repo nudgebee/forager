@@ -88,6 +88,11 @@ func New(logger *slog.Logger) *Proxy {
 func (p *Proxy) Type() string { return "redis-proxy" }
 
 func (p *Proxy) Configure(config map[string]any, creds map[string]string) error {
+	return p.ConfigureContext(context.Background(), config, creds)
+}
+
+// ConfigureContext is Configure, giving up when ctx ends or after 10 seconds.
+func (p *Proxy) ConfigureContext(ctx context.Context, config map[string]any, creds map[string]string) error {
 	p.configMu.Lock()
 	defer p.configMu.Unlock()
 
@@ -118,9 +123,9 @@ func (p *Proxy) Configure(config map[string]any, creds map[string]string) error 
 	opts := buildRedisOptions(cfg, creds)
 	client := redis.NewClient(opts)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := client.Ping(ctx).Err(); err != nil {
+	if err := ping(ctx, client); err != nil {
 		_ = client.Close()
 		return fmt.Errorf("redis ping failed: %w", err)
 	}
@@ -142,6 +147,25 @@ func (p *Proxy) Configure(config map[string]any, creds map[string]string) error 
 	p.logger.Info("redis connection established",
 		"host", cfg.Host, "port", cfg.Port, "db", cfg.DB)
 	return nil
+}
+
+// ping returns soon after ctx ends. go-redis ignores ctx while it waits for a
+// reply; the attempt left behind ends when the caller closes the client.
+func ping(ctx context.Context, client *redis.Client) error {
+	done := make(chan error, 1)
+	go func() { done <- client.Ping(ctx).Err() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+	// Most often the driver is about to return too, with an error that says more.
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(500 * time.Millisecond):
+		return ctx.Err()
+	}
 }
 
 func (p *Proxy) HandleRequest(ctx context.Context, req *proxy.ActionRequest) (*proxy.ActionResponse, error) {
@@ -408,15 +432,52 @@ func buildRedisOptions(cfg Config, creds map[string]string) *redis.Options {
 			opts.TLSConfig.ServerName = cfg.Host
 		}
 	}
-	dialer := netguard.NewDialer()
-	dialer.Timeout = 5 * time.Second // go-redis's own default
 	opts.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		// go-redis leaves TLS to a custom dialer, so without this branch the
-		// password would be sent in the clear.
-		if opts.TLSConfig != nil {
-			return (&tls.Dialer{NetDialer: dialer, Config: opts.TLSConfig}).DialContext(ctx, network, addr)
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second) // go-redis's own default
+		defer cancel()
+		conn, err := netguard.NewDialer().DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
 		}
-		return dialer.DialContext(ctx, network, addr)
+		if tcp, ok := conn.(*net.TCPConn); ok {
+			conn = &cappedConn{TCPConn: tcp}
+		}
+		if opts.TLSConfig == nil {
+			return conn, nil
+		}
+		// go-redis leaves TLS to a custom dialer, so without this the password
+		// would be sent in the clear.
+		tlsConfig := opts.TLSConfig.Clone()
+		tlsConfig.ServerName = cfg.Host // an IP too: the certificate is checked against it
+		tlsConn := tls.Client(conn, tlsConfig)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return tlsConn, nil
 	}
 	return opts
+}
+
+// cappedConn fails a read once the reply to one command passes MaxResultBytes.
+// go-redis holds a whole reply in memory before it returns any of it, so the
+// limit has to be here. The pool drops the connection after the failed read.
+type cappedConn struct {
+	*net.TCPConn
+	read int
+}
+
+// Write starts a new command, and with it a new reply.
+func (c *cappedConn) Write(b []byte) (int, error) {
+	c.read = 0
+	return c.TCPConn.Write(b)
+}
+
+func (c *cappedConn) Read(b []byte) (int, error) {
+	if c.read > proxy.MaxResultBytes {
+		return 0, proxy.ErrResultTooLarge
+	}
+	n, err := c.TCPConn.Read(b)
+	c.read += n
+	return n, err
 }

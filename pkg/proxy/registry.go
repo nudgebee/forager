@@ -50,6 +50,13 @@ var ErrRequestRefused = errors.New("request refused")
 // max_response_bytes. The caller can narrow the request and try again.
 var ErrResponseTooLarge = errors.New("response exceeds max_response_bytes")
 
+// MaxResultBytes is the most a database or Redis datasource returns for one
+// request. The relay by default discards a larger message.
+const MaxResultBytes = 32 << 20
+
+// ErrResultTooLarge marks a database or Redis result over MaxResultBytes.
+var ErrResultTooLarge = errors.New("the result is larger than 32 MiB; ask for less data at a time")
+
 // ActionResponse is the response sent back to the relay server.
 type ActionResponse struct {
 	StatusCode int    `json:"status_code"`
@@ -93,6 +100,12 @@ type Proxy interface {
 
 	// Close drains connections and releases resources.
 	Close() error
+}
+
+// ContextConfigurer is a Proxy whose Configure can be cancelled. It returns soon
+// after ctx ends, even if the datasource never answers.
+type ContextConfigurer interface {
+	ConfigureContext(ctx context.Context, config map[string]any, creds map[string]string) error
 }
 
 // Registry manages datasource proxies by their ID.
