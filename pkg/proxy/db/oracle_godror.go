@@ -3,13 +3,20 @@
 package db
 
 import (
+	"database/sql"
 	"fmt"
+	"net"
 	"strings"
 
 	_ "github.com/godror/godror"
 )
 
 const oracleDriverName = "godror"
+
+// openOracle ignores the dialer: Oracle's C client opens its own connections.
+func openOracle(dsn string, _ *net.Dialer) (*sql.DB, error) {
+	return sql.Open(oracleDriverName, dsn)
+}
 
 func buildOracleDSN(host string, port int, database, username, password string, configRaw map[string]any) (string, string, error) {
 	serviceName := database

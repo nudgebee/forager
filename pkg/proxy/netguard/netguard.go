@@ -1,4 +1,4 @@
-// Package netguard keeps the forager's outbound HTTP clients away from cloud
+// Package netguard keeps the forager's outbound connections away from cloud
 // instance-metadata endpoints. The forager's own credentials (instance role,
 // workload identity) live behind those addresses, so no datasource may reach
 // them, whatever its URL says.
@@ -63,7 +63,11 @@ func RefuseMetadataHost(host string) error {
 // address (169.254.169.254, metadata.google.internal, fd00:ec2::254) cannot
 // be dialled, however the host is spelled and even if DNS changes after the
 // datasource was configured.
-func RefuseMetadataDial(_, address string, _ syscall.RawConn) error {
+func RefuseMetadataDial(network, address string, _ syscall.RawConn) error {
+	// A Unix socket (PostgreSQL's host may be a socket directory) has no IP.
+	if strings.HasPrefix(network, "unix") {
+		return nil
+	}
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return fmt.Errorf("dial guard: %w", err)
@@ -94,6 +98,16 @@ func EffectivePort(u *url.URL) string {
 	return ""
 }
 
+// NewDialer returns a dialer whose every connection goes through
+// RefuseMetadataDial.
+func NewDialer() *net.Dialer {
+	return &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   RefuseMetadataDial,
+	}
+}
+
 // NewTransport returns a clone of http.DefaultTransport (or an equivalent
 // transport when DefaultTransport has been replaced) whose every connection
 // goes through RefuseMetadataDial.
@@ -116,11 +130,7 @@ func NewTransport() *http.Transport {
 }
 
 func guard(t *http.Transport) {
-	t.DialContext = (&net.Dialer{
-		Timeout:   30 * time.Second,
-		KeepAlive: 30 * time.Second,
-		Control:   RefuseMetadataDial,
-	}).DialContext
+	t.DialContext = NewDialer().DialContext
 	// HTTPS must dial through DialContext too: a DialTLSContext (or legacy
 	// DialTLS) cloned from the default transport would bypass the guard.
 	t.DialTLSContext = nil
