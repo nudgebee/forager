@@ -276,11 +276,15 @@ work.
 
 ### Cloud metadata endpoints
 
-The HTTP and MCP proxies refuse to connect to link-local addresses (`169.254.0.0/16`,
+The HTTP, MCP, database and Redis proxies refuse to connect to link-local addresses (`169.254.0.0/16`,
 `fe80::/10`), AWS's `fd00:ec2::254`, Azure's `168.63.129.16` and Alibaba
 Cloud's `100.100.100.200`, checked on the resolved address of every
 connection. The forager's own cloud credentials are served from those
-addresses, so no datasource URL can reach them.
+addresses, so no such datasource can reach them.
+
+For Oracle, the release build checks the host only when the datasource is
+configured, because Oracle's own client opens the connections. A host that does
+not resolve is refused too.
 
 When `HTTP_PROXY`/`HTTPS_PROXY` is set, the outbound proxy resolves the target
 and the forager only sees the proxy's address. A `base_url` that names a

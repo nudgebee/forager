@@ -17,6 +17,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"nudgebee/forager/pkg/proxy"
+	"nudgebee/forager/pkg/proxy/netguard"
 )
 
 // readOnlyCommands lists the commands redis_command may run. A non-nil value
@@ -406,6 +407,16 @@ func buildRedisOptions(cfg Config, creds map[string]string) *redis.Options {
 		if net.ParseIP(cfg.Host) == nil {
 			opts.TLSConfig.ServerName = cfg.Host
 		}
+	}
+	dialer := netguard.NewDialer()
+	dialer.Timeout = 5 * time.Second // go-redis's own default
+	opts.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		// go-redis leaves TLS to a custom dialer, so without this branch the
+		// password would be sent in the clear.
+		if opts.TLSConfig != nil {
+			return (&tls.Dialer{NetDialer: dialer, Config: opts.TLSConfig}).DialContext(ctx, network, addr)
+		}
+		return dialer.DialContext(ctx, network, addr)
 	}
 	return opts
 }

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Database and Redis datasources can no longer connect to cloud metadata or link-local addresses,
+  such as `169.254.169.254`, as HTTP and MCP datasources already could not. For Oracle, a host
+  name that does not resolve is refused as well.
 - `db_query` with `read_only: true` on MySQL and MariaDB now runs only a query that starts with
   `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `DESC`, `EXPLAIN`, `TABLE` or `VALUES`. Before, `DROP TABLE`,
   `CREATE USER` and others still ran, because they end the read-only transaction first, and so

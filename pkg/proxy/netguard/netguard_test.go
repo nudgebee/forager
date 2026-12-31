@@ -112,3 +112,9 @@ func TestEffectivePort(t *testing.T) {
 		t.Fatalf("expected empty string for nil URL, got %q", port)
 	}
 }
+
+func TestRefuseMetadataDial_UnixSocket(t *testing.T) {
+	if err := RefuseMetadataDial("unix", "/var/run/postgresql/.s.PGSQL.5432", nil); err != nil {
+		t.Errorf("a Unix socket has no metadata address: %v", err)
+	}
+}

@@ -19,8 +19,6 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib"
-	_ "github.com/microsoft/go-mssqldb"
 
 	"nudgebee/forager/pkg/proxy"
 )
@@ -122,7 +120,10 @@ func (p *Proxy) Configure(config map[string]any, creds map[string]string) error 
 		return fmt.Errorf("building DSN: %w", err)
 	}
 
-	pool, err := sql.Open(driverName, dsn)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	pool, err := openPool(ctx, p.dbType, dsn, cfg.Host)
 	if err != nil {
 		return fmt.Errorf("opening db: %w", err)
 	}
@@ -133,8 +134,6 @@ func (p *Proxy) Configure(config map[string]any, creds map[string]string) error 
 
 	// Test connection using a lightweight query. This avoids driver-specific
 	// issues with PingContext and validates the full connection path.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	if err := safeProbe(ctx, pool, p.dbType); err != nil {
 		_ = pool.Close()
 		if p.dbType == "oracle" {
