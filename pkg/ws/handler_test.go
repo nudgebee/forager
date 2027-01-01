@@ -961,6 +961,15 @@ func TestHandler_ReadOnlyDatasource_ErrorCodes(t *testing.T) {
 	}
 }
 
+func TestHandler_ResultTooLargeCode(t *testing.T) {
+	h := newTestHandler(t)
+	var r proxy.ActionResponse
+	_ = json.Unmarshal(h.buildProxyErrorResponse("r", fmt.Errorf("query failed: %w", proxy.ErrResultTooLarge)), &r)
+	if r.ErrorCode != proxy.ErrCodeResponseTooLarge {
+		t.Fatalf("got code=%q data=%s", r.ErrorCode, r.Data)
+	}
+}
+
 func TestHandler_LegacyHTTP_AmbiguousDatasource(t *testing.T) {
 	h := newTestHandler(t)
 	h.registry.Register("a", proxy.DatasourceEntry{ID: "a", ProxyType: "http-proxy"}, &fakeProxy{proxyType: "http-proxy"})

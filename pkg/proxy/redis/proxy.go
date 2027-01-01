@@ -17,6 +17,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"nudgebee/forager/pkg/proxy"
+	"nudgebee/forager/pkg/proxy/netguard"
 )
 
 // readOnlyCommands lists the commands redis_command may run. A non-nil value
@@ -87,6 +88,11 @@ func New(logger *slog.Logger) *Proxy {
 func (p *Proxy) Type() string { return "redis-proxy" }
 
 func (p *Proxy) Configure(config map[string]any, creds map[string]string) error {
+	return p.ConfigureContext(context.Background(), config, creds)
+}
+
+// ConfigureContext is Configure, giving up when ctx ends or after 10 seconds.
+func (p *Proxy) ConfigureContext(ctx context.Context, config map[string]any, creds map[string]string) error {
 	p.configMu.Lock()
 	defer p.configMu.Unlock()
 
@@ -117,9 +123,9 @@ func (p *Proxy) Configure(config map[string]any, creds map[string]string) error 
 	opts := buildRedisOptions(cfg, creds)
 	client := redis.NewClient(opts)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := client.Ping(ctx).Err(); err != nil {
+	if err := ping(ctx, client); err != nil {
 		_ = client.Close()
 		return fmt.Errorf("redis ping failed: %w", err)
 	}
@@ -141,6 +147,25 @@ func (p *Proxy) Configure(config map[string]any, creds map[string]string) error 
 	p.logger.Info("redis connection established",
 		"host", cfg.Host, "port", cfg.Port, "db", cfg.DB)
 	return nil
+}
+
+// ping returns soon after ctx ends. go-redis ignores ctx while it waits for a
+// reply; the attempt left behind ends when the caller closes the client.
+func ping(ctx context.Context, client *redis.Client) error {
+	done := make(chan error, 1)
+	go func() { done <- client.Ping(ctx).Err() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+	// Most often the driver is about to return too, with an error that says more.
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(500 * time.Millisecond):
+		return ctx.Err()
+	}
 }
 
 func (p *Proxy) HandleRequest(ctx context.Context, req *proxy.ActionRequest) (*proxy.ActionResponse, error) {
@@ -406,6 +431,31 @@ func buildRedisOptions(cfg Config, creds map[string]string) *redis.Options {
 		if net.ParseIP(cfg.Host) == nil {
 			opts.TLSConfig.ServerName = cfg.Host
 		}
+	}
+	opts.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second) // go-redis's own default
+		defer cancel()
+		conn, err := netguard.NewDialer().DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		if tcp, ok := conn.(*net.TCPConn); ok {
+			// go-redis holds a whole reply in memory before it returns any of it.
+			conn = &proxy.CappedConn{TCPConn: tcp, Limit: proxy.MaxResultBytes}
+		}
+		if opts.TLSConfig == nil {
+			return conn, nil
+		}
+		// go-redis leaves TLS to a custom dialer, so without this the password
+		// would be sent in the clear.
+		tlsConfig := opts.TLSConfig.Clone()
+		tlsConfig.ServerName = cfg.Host // an IP too: the certificate is checked against it
+		tlsConn := tls.Client(conn, tlsConfig)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return tlsConn, nil
 	}
 	return opts
 }
