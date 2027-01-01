@@ -1000,7 +1000,11 @@ func (h *Handler) handleTestDatasourceConfig(ctx context.Context, msg []byte, re
 	// Configure tests connectivity (e.g. db ping, ssh dial). Types whose
 	// Configure sends nothing prove themselves in runConnectionTest.
 	var checked *bool
-	err = p.Configure(ds.Config, creds)
+	if c, ok := p.(proxy.ContextConfigurer); ok {
+		err = c.ConfigureContext(ctx, ds.Config, creds)
+	} else {
+		err = p.Configure(ds.Config, creds)
+	}
 	if err != nil {
 		code = errCodeConfigureFailed
 	} else {
@@ -1052,7 +1056,7 @@ func (h *Handler) buildProxyErrorResponse(requestID string, err error) []byte {
 		code = proxy.ErrCodeUpstreamUnreachable
 	case errors.Is(err, proxy.ErrRequestRefused):
 		code = proxy.ErrCodeRequestRefused
-	case errors.Is(err, proxy.ErrResponseTooLarge):
+	case errors.Is(err, proxy.ErrResponseTooLarge), errors.Is(err, proxy.ErrResultTooLarge):
 		code = proxy.ErrCodeResponseTooLarge
 	}
 	return h.buildCodedErrorResponse(requestID, 500, code, err.Error())
