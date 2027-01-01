@@ -4,15 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/binary"
 	"errors"
 	"io"
 	"math"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgproto3"
+	mssql "github.com/microsoft/go-mssqldb"
 
 	"nudgebee/forager/pkg/proxy"
 )
@@ -104,6 +107,176 @@ func TestOpenPool_PostgresRowTooLarge(t *testing.T) {
 	err := New("postgresql", testLogger()).Configure(map[string]any{"host": "127.0.0.1", "port": port}, map[string]string{"username": "u"})
 	if !isTooLarge(err) {
 		t.Fatalf("want the row refused for its size, got %v", err)
+	}
+}
+
+// fakeMySQL answers SELECT 1, which the proxy connects with, and then every other
+// statement with reply, which writes packets with send until it is refused.
+func fakeMySQL(t *testing.T, reply func(send func(...byte) bool)) *Proxy {
+	t.Helper()
+	port, _ := listen(t, func(c net.Conn) {
+		seq := byte(0)
+		send := func(payload ...byte) bool {
+			for { // a payload of 16 MiB or more takes several packets
+				n := min(len(payload), 1<<24-1)
+				header := binary.LittleEndian.AppendUint32(nil, uint32(n))
+				header[3] = seq
+				seq++
+				if _, err := c.Write(append(header, payload[:n]...)); err != nil {
+					return false
+				}
+				payload = payload[n:]
+				if n < 1<<24-1 {
+					return true
+				}
+			}
+		}
+		receive := func() []byte {
+			header := make([]byte, 4)
+			if _, err := io.ReadFull(c, header); err != nil {
+				return nil
+			}
+			seq = header[3] + 1
+			header[3] = 0
+			payload := make([]byte, binary.LittleEndian.Uint32(header))
+			if _, err := io.ReadFull(c, payload); err != nil {
+				return nil
+			}
+			return payload
+		}
+		greeting := append([]byte{10}, "8.0.0\x00\x01\x00\x00\x0012345678\x00"...)
+		greeting = append(greeting, 0x08, 0xa2, 0x21, 0x02, 0x00, 0x08, 0x00, 21) // protocol 4.1, TLS off
+		greeting = append(greeting, make([]byte, 10)...)
+		greeting = append(greeting, "123456789012\x00mysql_native_password\x00"...)
+		if !send(greeting...) || receive() == nil || !send(0, 0, 0, 2, 0, 0, 0) {
+			return
+		}
+		for {
+			command := receive()
+			if command == nil || command[0] != 3 {
+				return
+			}
+			if string(command[1:]) == "SELECT 1" {
+				mysqlColumn(send)
+				send(1, '1')
+				mysqlEOF(send, 0)
+				continue
+			}
+			reply(send)
+		}
+	})
+	p := New("mysql", testLogger())
+	t.Cleanup(func() { _ = p.Close() })
+	if err := p.Configure(map[string]any{"host": "127.0.0.1", "port": port}, map[string]string{"username": "u", "password": "p"}); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func mysqlEOF(send func(...byte) bool, status byte) { send(0xfe, 0, 0, 2|status, 0) }
+
+// mysqlColumn starts a result with one text column.
+func mysqlColumn(send func(...byte) bool) {
+	send(1)
+	send(3, 'd', 'e', 'f', 0, 0, 0, 1, 'a', 0, 12, 0x21, 0, 0, 0, 0, 0, 0xfd, 0, 0, 0, 0, 0)
+	mysqlEOF(send, 0)
+}
+
+func mysqlRow(size int) []byte {
+	if size < 1<<24 {
+		return append([]byte{0xfd, byte(size), byte(size >> 8), byte(size >> 16)}, make([]byte, size)...)
+	}
+	return append(binary.LittleEndian.AppendUint64([]byte{0xfe}, uint64(size)), make([]byte, size)...)
+}
+
+func run(p *Proxy, action, statement string, maxRows int) (*proxy.ActionResponse, error) {
+	return p.HandleRequest(context.Background(), &proxy.ActionRequest{Action: action, Params: map[string]any{
+		"query": statement, "statement": statement, "max_rows": float64(maxRows),
+	}})
+}
+
+// The driver holds a whole row, and one value can be 4 GB.
+func TestProxy_HandleQuery_MySQLRowTooLarge(t *testing.T) {
+	row := mysqlRow(200 << 20)
+	p := fakeMySQL(t, func(send func(...byte) bool) {
+		mysqlColumn(send)
+		send(row...)
+	})
+	if _, err := run(p, "db_query", "SELECT big", 10); !errors.Is(err, proxy.ErrResultTooLarge) || errors.Is(err, errCutOff) {
+		t.Fatalf("want ErrResultTooLarge, got %v", err)
+	}
+	if _, err := run(p, "db_query", "SELECT 1", 10); err != nil {
+		t.Fatalf("the next query failed: %v", err)
+	}
+}
+
+// At max_rows the rest of the rows are read and thrown away. A read that is stopped
+// there still has its rows. A CALL may have been stopped halfway.
+func TestProxy_HandleQuery_MySQLCutOffAfterMaxRows(t *testing.T) {
+	row := mysqlRow(1 << 20)
+	p := fakeMySQL(t, func(send func(...byte) bool) {
+		mysqlColumn(send)
+		for range 200 {
+			if !send(row...) {
+				return
+			}
+		}
+		mysqlEOF(send, 0)
+	})
+	resp, err := run(p, "db_query", "SELECT many", 2)
+	if err != nil || !strings.Contains(resp.Data, `"row_count":2`) {
+		t.Fatalf("want the first 2 rows, got %v", err)
+	}
+	if _, err := run(p, "db_query", "CALL many()", 2); !errors.Is(err, errCutOff) {
+		t.Fatalf("CALL: want errCutOff, got %v", err)
+	}
+	if _, err := run(p, "db_execute", "CALL many()", 0); !errors.Is(err, errCutOff) {
+		t.Fatalf("db_execute: want errCutOff, got %v", err)
+	}
+}
+
+// A server whose first reply never ends.
+func TestOpenPool_SQLServerReplyTooLarge(t *testing.T) {
+	var sent atomic.Int64
+	port, _ := listen(t, func(c net.Conn) {
+		packet := make([]byte, 4096)
+		packet[0], packet[2] = 4, 0x10 // a reply of 4096 bytes, not the last packet
+		for {
+			n, err := c.Write(packet)
+			sent.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+	})
+	p := New("mssql", testLogger())
+	err := p.Configure(map[string]any{"host": "127.0.0.1", "port": port}, map[string]string{"username": "u"})
+	if !p.readLimitHit(err, 0) {
+		t.Fatalf("want the reply refused for its size, got %v", err)
+	}
+	if got := sent.Load(); got > maxReplyRead+32<<20 { // and what the sockets hold
+		t.Fatalf("took %d MiB", got>>20)
+	}
+}
+
+// A query that fails on its own while another one is over the limit keeps its error.
+func TestProxy_ReadLimitHit(t *testing.T) {
+	p := New("mssql", testLogger())
+	p.limitHits.Add(1)
+	for _, tc := range []struct {
+		err  error
+		hits int64
+		want bool
+	}{
+		{errors.New("Invalid TDS stream"), 0, true},
+		{errors.New("Invalid TDS stream"), 1, false},
+		{mssql.Error{Number: 208}, 0, false},
+		{proxy.ErrResultTooLarge, 1, true},
+		{nil, 0, false},
+	} {
+		if got := p.readLimitHit(tc.err, tc.hits); got != tc.want {
+			t.Errorf("%v after %d: got %v", tc.err, tc.hits, got)
+		}
 	}
 }
 

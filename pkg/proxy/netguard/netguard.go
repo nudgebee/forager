@@ -28,8 +28,21 @@ var metadataIPs = []net.IP{
 // so the dial guard below only ever sees the proxy's address.
 var metadataHosts = []string{"metadata.google.internal", "metadata"}
 
+// nat64Prefixes are the IPv6 ranges a NAT64 gateway translates. The last four
+// bytes of such an address are the IPv4 address it leads to.
+var nat64Prefixes = []net.IPNet{
+	{IP: net.ParseIP("64:ff9b::"), Mask: net.CIDRMask(96, 128)},
+	{IP: net.ParseIP("64:ff9b:1::"), Mask: net.CIDRMask(48, 128)},
+}
+
 // refuseMetadataIP returns an error if ip is a cloud metadata address.
 func refuseMetadataIP(ip net.IP) error {
+	for _, prefix := range nat64Prefixes {
+		if prefix.Contains(ip) {
+			ip = ip[12:16]
+			break
+		}
+	}
 	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 		return fmt.Errorf("refusing to connect to link-local address %s (cloud metadata endpoints live there)", ip)
 	}

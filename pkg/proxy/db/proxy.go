@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -20,6 +23,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
+	mssql "github.com/microsoft/go-mssqldb"
 
 	"nudgebee/forager/pkg/proxy"
 )
@@ -39,7 +43,9 @@ type Proxy struct {
 	// for db_query too, whatever a message says. The pushed read_only above does
 	// not: Nudgebee has it on by default and sends its own value with each query.
 	localReadOnly bool
-	logger        *slog.Logger
+	// limitHits counts the reads refused at maxReplyRead (see readLimitHit).
+	limitHits atomic.Int64
+	logger    *slog.Logger
 }
 
 // Config holds database connection parameters.
@@ -52,6 +58,15 @@ type Config struct {
 	MaxOpen     int    `json:"max_open_connections"`
 	MaxIdle     int    `json:"max_idle_connections"`
 	MaxLifetime int    `json:"max_lifetime_sec"`
+}
+
+// address is the host and port. An IPv6 address needs brackets: without them its last
+// part reads as the port.
+func (c Config) address() string {
+	if net.ParseIP(c.Host) != nil {
+		return net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+	}
+	return fmt.Sprintf("%s:%d", c.Host, c.Port)
 }
 
 // New creates a new DB proxy.
@@ -81,7 +96,7 @@ func (p *Proxy) ConfigureContext(ctx context.Context, config map[string]any, cre
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	pool, err := openPool(ctx, p.dbType, dsn, cfg.Host)
+	pool, err := openPool(ctx, p.dbType, dsn, cfg.Host, func() { p.limitHits.Add(1) })
 	if err != nil {
 		return fmt.Errorf("opening db: %w", err)
 	}
@@ -306,8 +321,8 @@ func (p *Proxy) buildDSN() (string, string, error) {
 		if p.config.TLSEnabled {
 			tls = "?tls=true"
 		}
-		dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s%s",
-			username, password, p.config.Host, p.config.Port, p.config.Database, tls)
+		dsn := fmt.Sprintf("%s:%s@tcp(%s)/%s%s",
+			username, password, p.config.address(), p.config.Database, tls)
 		return dsn, "mysql", nil
 
 	case "mssql":
@@ -321,7 +336,7 @@ func (p *Proxy) buildDSN() (string, string, error) {
 		u := &url.URL{
 			Scheme:   "sqlserver",
 			User:     url.UserPassword(username, password),
-			Host:     fmt.Sprintf("%s:%d", p.config.Host, p.config.Port),
+			Host:     p.config.address(),
 			RawQuery: q.Encode(),
 		}
 		return u.String(), "sqlserver", nil
@@ -342,7 +357,7 @@ func (p *Proxy) buildDSN() (string, string, error) {
 		}
 		u := &url.URL{
 			Scheme:   "clickhouse",
-			Host:     fmt.Sprintf("%s:%d", p.config.Host, p.config.Port),
+			Host:     p.config.address(),
 			RawQuery: q.Encode(),
 		}
 		return u.String(), "clickhouse", nil
@@ -572,6 +587,7 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 		return nil, p.explainReadOnly(errNotAClickHouseRead)
 	}
 
+	hits := p.limitHits.Load()
 	var rows *sql.Rows
 	var err error
 	if readOnly && p.dbType != "clickhouse" {
@@ -616,7 +632,7 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 	} else {
 		rows, err = pool.QueryContext(ctx, query, args...)
 	}
-	if isTooLarge(err) {
+	if p.readLimitHit(err, hits) {
 		return nil, proxy.ErrResultTooLarge
 	}
 	if err != nil {
@@ -692,10 +708,17 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 		rowCount++
 	}
 	if err := rows.Err(); err != nil && !stopped {
-		if isTooLarge(err) {
+		if p.readLimitHit(err, hits) {
 			return nil, proxy.ErrResultTooLarge
 		}
 		return nil, fmt.Errorf("row iteration error: %w", p.explainReadOnly(err))
+	}
+	// Closing the rows reads what is left of the reply. When that is over the limit
+	// the connection ends, and with it a CALL that is still making changes.
+	if !readOnly && p.dbType == "mysql" && !mysqlReads[firstWord(query, false)] {
+		if p.readLimitHit(rows.Close(), hits) {
+			return nil, errCutOff
+		}
 	}
 
 	if rowCount == 0 {
@@ -715,6 +738,23 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 		StatusCode: 200,
 		Data:       out.String(),
 	}, nil
+}
+
+// errCutOff is for a statement that may have changed something before it was stopped.
+var errCutOff = fmt.Errorf("the statement was stopped and may have finished only in part: %w", proxy.ErrResultTooLarge)
+
+// readLimitHit reports whether err, from a query that began when limitHits was hits,
+// comes from a reply over the limit. The MySQL and SQL Server drivers hide the
+// connection's own error, so for them it goes by the count.
+func (p *Proxy) readLimitHit(err error, hits int64) bool {
+	if isTooLarge(err) {
+		return true
+	}
+	if err == nil || p.limitHits.Load() == hits {
+		return false
+	}
+	var fromServer mssql.Error
+	return errors.Is(err, mysql.ErrInvalidConn) || (p.dbType == "mssql" && !errors.As(err, &fromServer))
 }
 
 // isTooLarge reports whether the connection refused to read more (see openPool).
@@ -801,7 +841,11 @@ func (p *Proxy) handleExecute(ctx context.Context, pool *sql.DB, req *proxy.Acti
 		args = params
 	}
 
+	hits := p.limitHits.Load()
 	result, err := pool.ExecContext(ctx, statement, args...)
+	if p.readLimitHit(err, hits) {
+		return nil, errCutOff
+	}
 	if err != nil {
 		return nil, fmt.Errorf("execute failed: %w", err)
 	}

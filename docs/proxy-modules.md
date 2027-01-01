@@ -24,7 +24,7 @@ type MetadataCollector interface {
 
 Supports PostgreSQL, MySQL, MSSQL, ClickHouse, Oracle. Opens a connection pool, executes SQL queries, returns results as JSON.
 
-A result over 32 MiB fails with `error_code` `response_too_large`. The Redis proxy has the same limit for each reply, and PostgreSQL for each row. ClickHouse sends rows in blocks of up to 65,000, so a query also fails when the server sends more than 64 MiB, even if `max_rows` would keep less: add a `LIMIT` or select fewer columns.
+A result over 32 MiB fails with `error_code` `response_too_large`. The Redis proxy has the same limit for each reply, and PostgreSQL for each row. A ClickHouse query also fails when the server sends more than 64 MiB for it, even if `max_rows` would keep less, because it sends rows in blocks of up to 65,000: add a `LIMIT` or select fewer columns. MySQL and SQL Server have the same 64 MiB limit. A MySQL `CALL` or other change that sends more is stopped, and the error says that it may have finished only in part.
 
 **Config:** `host`, `port`, `database`, `db_type`
 **Creds:** `username`, `password`
