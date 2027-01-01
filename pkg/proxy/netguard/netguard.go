@@ -28,19 +28,35 @@ var metadataIPs = []net.IP{
 // so the dial guard below only ever sees the proxy's address.
 var metadataHosts = []string{"metadata.google.internal", "metadata"}
 
-// nat64Prefixes are the IPv6 ranges a NAT64 gateway translates. The last four
-// bytes of such an address are the IPv4 address it leads to.
-var nat64Prefixes = []net.IPNet{
-	{IP: net.ParseIP("64:ff9b::"), Mask: net.CIDRMask(96, 128)},
-	{IP: net.ParseIP("64:ff9b:1::"), Mask: net.CIDRMask(48, 128)},
+// nat64Ranges are the IPv6 ranges a NAT64 gateway translates. positions are the
+// bytes that can hold the IPv4 address such an address leads to (RFC 6052, section
+// 2.2). In the second range a gateway may use a prefix of 48, 56, 64 or 96 bits, and
+// the address does not say which, so all four are checked.
+var nat64Ranges = []struct {
+	prefix    net.IPNet
+	positions [][4]int
+}{
+	{
+		net.IPNet{IP: net.ParseIP("64:ff9b::"), Mask: net.CIDRMask(96, 128)},
+		[][4]int{{12, 13, 14, 15}},
+	},
+	{
+		net.IPNet{IP: net.ParseIP("64:ff9b:1::"), Mask: net.CIDRMask(48, 128)},
+		[][4]int{{6, 7, 9, 10}, {7, 9, 10, 11}, {9, 10, 11, 12}, {12, 13, 14, 15}},
+	},
 }
 
-// refuseMetadataIP returns an error if ip is a cloud metadata address.
+// refuseMetadataIP returns an error if ip is a cloud metadata address, or leads to
+// one through a NAT64 gateway.
 func refuseMetadataIP(ip net.IP) error {
-	for _, prefix := range nat64Prefixes {
-		if prefix.Contains(ip) {
-			ip = ip[12:16]
-			break
+	for _, r := range nat64Ranges {
+		if !r.prefix.Contains(ip) {
+			continue
+		}
+		for _, p := range r.positions {
+			if err := refuseMetadataIP(net.IPv4(ip[p[0]], ip[p[1]], ip[p[2]], ip[p[3]])); err != nil {
+				return err
+			}
 		}
 	}
 	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {

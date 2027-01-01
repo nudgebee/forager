@@ -20,12 +20,18 @@ func TestRefuseMetadataDial(t *testing.T) {
 		// The same addresses as a NAT64 gateway's.
 		"[64:ff9b::a9fe:a9fe]:80":   true,
 		"[64:ff9b:1::a9fe:a9fe]:80": true,
-		"[64:ff9b::6464:64c8]:80":   true,
-		"[64:ff9b::808:808]:443":    false,
-		"10.0.0.5:9200":             false,
-		"127.0.0.1:3200":            false,
-		"[::1]:3200":                false,
-		"8.8.8.8:443":               false,
+		// A 48, 56 and 64 bit prefix put the IPv4 address elsewhere.
+		"[64:ff9b:1:a9fe:a9:fe00::]:80":   true,
+		"[64:ff9b:1:a9:fe:a9fe::]:80":     true,
+		"[64:ff9b:1:0:a9:fea9:fe00::]:80": true,
+		"[64:ff9b:1:808:8:800::]:443":     false,
+		"[64:ff9b:1::808:808]:443":        false,
+		"[64:ff9b::6464:64c8]:80":         true,
+		"[64:ff9b::808:808]:443":          false,
+		"10.0.0.5:9200":                   false,
+		"127.0.0.1:3200":                  false,
+		"[::1]:3200":                      false,
+		"8.8.8.8:443":                     false,
 	} {
 		err := RefuseMetadataDial("tcp", addr, nil)
 		if (err != nil) != refuse {
