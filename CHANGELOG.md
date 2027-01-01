@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A database or Redis result over 32 MiB now fails with `error_code` `response_too_large`, and the
   forager stops reading it at the limit. Before, it held the whole result in memory, and the relay
   by default discarded it anyway. A ClickHouse query also fails when the server sends more than
-  64 MiB for it, even if `max_rows` would keep less: add a `LIMIT` or select fewer columns.
+  64 MiB for it, even if `max_rows` would keep less: add a `LIMIT` or select fewer columns. MySQL
+  and SQL Server connections have the same 64 MiB limit. A MySQL `CALL` or other change that sends
+  more is stopped, and the error says that it may have finished only in part.
 - A `read_only` query that reaches `max_rows` now returns at once. Before, the reply waited until
   the database had sent all the remaining rows.
 - A database driver that crashes on a query now fails that query, not the whole forager.
@@ -19,7 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   came back as an empty reply marked successful.
 - Database and Redis datasources can no longer connect to cloud metadata or link-local addresses,
   such as `169.254.169.254`, as HTTP and MCP datasources already could not. For Oracle, a host
-  name that does not resolve is refused as well.
+  name that does not resolve is refused as well. The NAT64 form of such an address
+  (`64:ff9b::a9fe:a9fe`) is refused for every kind of datasource.
 - `db_query` with `read_only: true` on MySQL and MariaDB now runs only a query that starts with
   `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `DESC`, `EXPLAIN`, `TABLE` or `VALUES`. Before, `DROP TABLE`,
   `CREATE USER` and others still ran, because they end the read-only transaction first, and so
@@ -150,6 +153,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at the top level, per-job escalation only where needed.
 
 ### Fixed
+- A MySQL, SQL Server or ClickHouse datasource whose host is an IPv6 address connects to that
+  address. Before, the port was read as part of the address, and the connection went to another one.
 - A statement that returns no rows, such as `INSERT` or `ALTER TABLE`, sent to a ClickHouse
   datasource as `db_query` runs once and succeeds. Before, it ran up to three times and then
   failed with `driver: bad connection`, so one `INSERT` added its rows three times.

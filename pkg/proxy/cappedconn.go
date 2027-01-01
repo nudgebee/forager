@@ -12,7 +12,10 @@ import (
 type CappedConn struct {
 	*net.TCPConn
 	Limit int64
-	read  atomic.Int64
+	// OnLimit, when set, is called with each read that is refused. It is for a driver
+	// that replaces the error with one of its own.
+	OnLimit func()
+	read    atomic.Int64
 }
 
 // Write starts a new request, and with it a new reply.
@@ -23,6 +26,9 @@ func (c *CappedConn) Write(b []byte) (int, error) {
 
 func (c *CappedConn) Read(b []byte) (int, error) {
 	if c.read.Load() > c.Limit {
+		if c.OnLimit != nil {
+			c.OnLimit()
+		}
 		return 0, ErrResultTooLarge
 	}
 	n, err := c.TCPConn.Read(b)

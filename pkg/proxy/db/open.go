@@ -20,16 +20,36 @@ import (
 	"nudgebee/forager/pkg/proxy/netguard"
 )
 
-// maxClickHouseRead is how much ClickHouse may send for one query. It sends rows in
-// blocks of up to 65,000, whatever max_rows says, and the driver holds a whole block
-// in memory before it returns the first row. It is more than MaxResultBytes, because
-// the rows after max_rows in the same block count too.
-const maxClickHouseRead = 2 * proxy.MaxResultBytes
+// maxReplyRead is how much MySQL, SQL Server and ClickHouse may send for one query.
+// The MySQL and SQL Server drivers hold a whole row in memory, and one value can be
+// 2 GB. ClickHouse sends rows in blocks of up to 65,000, whatever max_rows says, and
+// its driver holds a whole block. It is more than MaxResultBytes, because ClickHouse's
+// rows after max_rows count too, and SQL Server sends two bytes for most characters.
+const maxReplyRead = 2 * proxy.MaxResultBytes
+
+// cappedDialer gives each connection the limit maxReplyRead.
+type cappedDialer struct {
+	*net.Dialer
+	onLimit func()
+}
+
+func (d cappedDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	conn, err := d.Dialer.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		return &proxy.CappedConn{TCPConn: tcp, Limit: maxReplyRead, OnLimit: d.onLimit}, nil
+	}
+	return conn, nil
+}
 
 // openPool opens the pool with a dialer that refuses cloud metadata addresses,
-// on every connection the pool ever makes.
-func openPool(ctx context.Context, dbType, dsn, host string) (*sql.DB, error) {
+// on every connection the pool ever makes. onLimit is called when a connection
+// stops reading at maxReplyRead.
+func openPool(ctx context.Context, dbType, dsn, host string, onLimit func()) (*sql.DB, error) {
 	dialer := netguard.NewDialer()
+	capped := cappedDialer{dialer, onLimit}
 
 	switch dbType {
 	case "postgresql":
@@ -52,7 +72,7 @@ func openPool(ctx context.Context, dbType, dsn, host string) (*sql.DB, error) {
 		if err != nil {
 			return nil, err
 		}
-		cfg.DialFunc = dialer.DialContext
+		cfg.DialFunc = capped.DialContext
 		connector, err := mysql.NewConnector(cfg)
 		if err != nil {
 			return nil, err
@@ -64,7 +84,11 @@ func openPool(ctx context.Context, dbType, dsn, host string) (*sql.DB, error) {
 		if err != nil {
 			return nil, err
 		}
-		connector.Dialer = dialer
+		connector.Dialer = capped
+		// The driver makes room for a whole value before it reads it. The server cuts
+		// a longer value to this size. That is never returned: it is still over
+		// MaxResultBytes as text, even at two bytes a character.
+		connector.SessionInitSQL = fmt.Sprintf("SET TEXTSIZE %d", maxReplyRead)
 		return sql.OpenDB(connector), nil
 
 	case "clickhouse":
@@ -73,12 +97,9 @@ func openPool(ctx context.Context, dbType, dsn, host string) (*sql.DB, error) {
 			return nil, err
 		}
 		opts.DialContext = func(ctx context.Context, addr string) (net.Conn, error) {
-			conn, err := dialer.DialContext(ctx, "tcp", addr)
+			conn, err := capped.DialContext(ctx, "tcp", addr)
 			if err != nil {
 				return nil, err
-			}
-			if tcp, ok := conn.(*net.TCPConn); ok {
-				conn = &proxy.CappedConn{TCPConn: tcp, Limit: maxClickHouseRead}
 			}
 			if opts.TLS == nil {
 				return conn, nil

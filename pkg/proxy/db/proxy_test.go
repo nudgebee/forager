@@ -133,6 +133,20 @@ func TestProxy_BuildDSN_MySQL_TLS(t *testing.T) {
 	}
 }
 
+func TestProxy_BuildDSN_Address(t *testing.T) {
+	for host, want := range map[string]string{
+		"fd00::1": "[fd00::1]:5000", "[fd00::1]": "[fd00::1]:5000", "10.0.0.1": "10.0.0.1:5000", "db.internal": "db.internal:5000",
+	} {
+		for _, dbType := range []string{"mysql", "mssql", "clickhouse"} {
+			p := New(dbType, testLogger())
+			p.config = Config{Host: host, Port: 5000, Database: "d"}
+			if dsn, _, err := p.buildDSN(); err != nil || !strings.Contains(dsn, want) {
+				t.Errorf("%s: want %s in %s (%v)", dbType, want, dsn, err)
+			}
+		}
+	}
+}
+
 func TestProxy_BuildDSN_UnsupportedType(t *testing.T) {
 	p := New("mongodb", testLogger()) // mongodb is not a SQL db type
 	p.config = Config{Host: "h", Port: 27017, Database: "d"}
