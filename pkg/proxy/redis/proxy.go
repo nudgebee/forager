@@ -403,7 +403,7 @@ func jsonValue(v any) any {
 }
 
 func jsonResponse(data any) (*proxy.ActionResponse, error) {
-	b, err := json.Marshal(data)
+	b, err := proxy.EncodeResult(data)
 	if err != nil {
 		return nil, fmt.Errorf("marshaling response: %w", err)
 	}
