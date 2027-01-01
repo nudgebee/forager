@@ -5,17 +5,26 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/stdlib"
 	mssql "github.com/microsoft/go-mssqldb"
 
+	"nudgebee/forager/pkg/proxy"
 	"nudgebee/forager/pkg/proxy/netguard"
 )
+
+// maxClickHouseRead is how much ClickHouse may send for one query. It sends rows in
+// blocks of up to 65,000, whatever max_rows says, and the driver holds a whole block
+// in memory before it returns the first row. It is more than MaxResultBytes, because
+// the rows after max_rows in the same block count too.
+const maxClickHouseRead = 2 * proxy.MaxResultBytes
 
 // openPool opens the pool with a dialer that refuses cloud metadata addresses,
 // on every connection the pool ever makes.
@@ -29,6 +38,13 @@ func openPool(ctx context.Context, dbType, dsn, host string) (*sql.DB, error) {
 			return nil, err
 		}
 		cfg.DialFunc = dialer.DialContext
+		// The driver makes room for a whole row before it reads it, and one value
+		// can be 1 GB.
+		cfg.BuildFrontend = func(r io.Reader, w io.Writer) *pgproto3.Frontend {
+			frontend := pgproto3.NewFrontend(r, w)
+			frontend.SetMaxBodyLen(proxy.MaxResultBytes)
+			return frontend
+		}
 		return stdlib.OpenDB(*cfg), nil
 
 	case "mysql":
@@ -57,12 +73,28 @@ func openPool(ctx context.Context, dbType, dsn, host string) (*sql.DB, error) {
 			return nil, err
 		}
 		opts.DialContext = func(ctx context.Context, addr string) (net.Conn, error) {
-			// The driver leaves TLS to a custom dialer, so without this branch the
-			// password would be sent in the clear.
-			if opts.TLS != nil {
-				return (&tls.Dialer{NetDialer: dialer, Config: opts.TLS}).DialContext(ctx, "tcp", addr)
+			conn, err := dialer.DialContext(ctx, "tcp", addr)
+			if err != nil {
+				return nil, err
 			}
-			return dialer.DialContext(ctx, "tcp", addr)
+			if tcp, ok := conn.(*net.TCPConn); ok {
+				conn = &proxy.CappedConn{TCPConn: tcp, Limit: maxClickHouseRead}
+			}
+			if opts.TLS == nil {
+				return conn, nil
+			}
+			// The driver leaves TLS to a custom dialer, so without this the password
+			// would be sent in the clear.
+			tlsConfig := opts.TLS.Clone()
+			if tlsConfig.ServerName == "" {
+				tlsConfig.ServerName = host
+			}
+			tlsConn := tls.Client(conn, tlsConfig)
+			if err := tlsConn.HandshakeContext(ctx); err != nil {
+				_ = conn.Close()
+				return nil, err
+			}
+			return tlsConn, nil
 		}
 		return sql.OpenDB(clickhouse.Connector(opts)), nil
 

@@ -19,6 +19,7 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 
 	"nudgebee/forager/pkg/proxy"
 )
@@ -615,6 +616,9 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 	} else {
 		rows, err = pool.QueryContext(ctx, query, args...)
 	}
+	if isTooLarge(err) {
+		return nil, proxy.ErrResultTooLarge
+	}
 	if err != nil {
 		return nil, fmt.Errorf("query execution failed: %w", p.explainReadOnly(err))
 	}
@@ -688,6 +692,9 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 		rowCount++
 	}
 	if err := rows.Err(); err != nil && !stopped {
+		if isTooLarge(err) {
+			return nil, proxy.ErrResultTooLarge
+		}
 		return nil, fmt.Errorf("row iteration error: %w", p.explainReadOnly(err))
 	}
 
@@ -708,6 +715,12 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 		StatusCode: 200,
 		Data:       out.String(),
 	}, nil
+}
+
+// isTooLarge reports whether the connection refused to read more (see openPool).
+func isTooLarge(err error) bool {
+	var pgTooLong *pgproto3.ExceededMaxBodyLenErr
+	return errors.Is(err, proxy.ErrResultTooLarge) || errors.As(err, &pgTooLong)
 }
 
 // supportsReadOnly reports whether the server of dbType can be made to refuse a

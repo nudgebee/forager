@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - A database or Redis result over 32 MiB now fails with `error_code` `response_too_large`, and the
   forager stops reading it at the limit. Before, it held the whole result in memory, and the relay
-  by default discarded it anyway.
+  by default discarded it anyway. A ClickHouse query also fails when the server sends more than
+  64 MiB for it, even if `max_rows` would keep less: add a `LIMIT` or select fewer columns.
 - A `read_only` query that reaches `max_rows` now returns at once. Before, the reply waited until
   the database had sent all the remaining rows.
 - A database driver that crashes on a query now fails that query, not the whole forager.

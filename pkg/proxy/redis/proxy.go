@@ -440,7 +440,8 @@ func buildRedisOptions(cfg Config, creds map[string]string) *redis.Options {
 			return nil, err
 		}
 		if tcp, ok := conn.(*net.TCPConn); ok {
-			conn = &cappedConn{TCPConn: tcp}
+			// go-redis holds a whole reply in memory before it returns any of it.
+			conn = &proxy.CappedConn{TCPConn: tcp, Limit: proxy.MaxResultBytes}
 		}
 		if opts.TLSConfig == nil {
 			return conn, nil
@@ -457,27 +458,4 @@ func buildRedisOptions(cfg Config, creds map[string]string) *redis.Options {
 		return tlsConn, nil
 	}
 	return opts
-}
-
-// cappedConn fails a read once the reply to one command passes MaxResultBytes.
-// go-redis holds a whole reply in memory before it returns any of it, so the
-// limit has to be here. The pool drops the connection after the failed read.
-type cappedConn struct {
-	*net.TCPConn
-	read int
-}
-
-// Write starts a new command, and with it a new reply.
-func (c *cappedConn) Write(b []byte) (int, error) {
-	c.read = 0
-	return c.TCPConn.Write(b)
-}
-
-func (c *cappedConn) Read(b []byte) (int, error) {
-	if c.read > proxy.MaxResultBytes {
-		return 0, proxy.ErrResultTooLarge
-	}
-	n, err := c.TCPConn.Read(b)
-	c.read += n
-	return n, err
 }

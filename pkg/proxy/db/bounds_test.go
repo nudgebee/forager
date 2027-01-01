@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgproto3"
+
 	"nudgebee/forager/pkg/proxy"
 )
 
@@ -78,6 +80,30 @@ func TestProxy_HandleQuery_ResultTooLarge(t *testing.T) {
 	}
 	if limit := proxy.MaxResultBytes >> 20; d.served > limit {
 		t.Fatalf("read %d MiB of rows before stopping, limit is %d", d.served, limit)
+	}
+}
+
+// A row that says it is 1 GB is refused before there is room made for it.
+func TestOpenPool_PostgresRowTooLarge(t *testing.T) {
+	port, _ := listen(t, func(c net.Conn) {
+		server := pgproto3.NewBackend(c, c)
+		if _, err := server.ReceiveStartupMessage(); err != nil {
+			return
+		}
+		server.Send(&pgproto3.AuthenticationOk{})
+		server.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+		if server.Flush() != nil {
+			return
+		}
+		if _, err := server.Receive(); err != nil {
+			return
+		}
+		_, _ = c.Write([]byte{'D', 0x40, 0, 0, 0})
+		_, _ = io.Copy(io.Discard, c)
+	})
+	err := New("postgresql", testLogger()).Configure(map[string]any{"host": "127.0.0.1", "port": port}, map[string]string{"username": "u"})
+	if !isTooLarge(err) {
+		t.Fatalf("want the row refused for its size, got %v", err)
 	}
 }
 
