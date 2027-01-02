@@ -587,6 +587,12 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 		return nil, p.explainReadOnly(errNotAClickHouseRead)
 	}
 
+	// A change that is stopped may have been saved already, in whole or in part.
+	tooLarge := proxy.ErrResultTooLarge
+	if !readOnly && !mysqlReads[firstWord(query, false)] {
+		tooLarge = errCutOff
+	}
+
 	hits := p.limitHits.Load()
 	var rows *sql.Rows
 	var err error
@@ -633,7 +639,7 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 		rows, err = pool.QueryContext(ctx, query, args...)
 	}
 	if p.readLimitHit(err, hits) {
-		return nil, proxy.ErrResultTooLarge
+		return nil, tooLarge
 	}
 	if err != nil {
 		return nil, fmt.Errorf("query execution failed: %w", p.explainReadOnly(err))
@@ -680,7 +686,8 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 	for rows.Next() {
 		if rowCount >= maxRows {
 			// Closing the rows of a live query reads the rest of them first.
-			// Only a read is cancelled: a write must run to its end.
+			// Only a read is cancelled: a write is reported as done, so it must
+			// run to its end.
 			if readOnly {
 				stopped = true
 				cancel()
@@ -693,8 +700,10 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 		textifyRow(scanBuf, typeNames)
 		row, err := proxy.EncodeResult(scanBuf)
 		if errors.Is(err, proxy.ErrResultTooLarge) || out.Len()+len(row) > proxy.MaxResultBytes {
-			cancel() // as above
-			return nil, proxy.ErrResultTooLarge
+			// A write is cancelled too: it is reported as failed, so it should be
+			// undone where that is still possible.
+			cancel()
+			return nil, tooLarge
 		}
 		if err != nil {
 			return nil, fmt.Errorf("encoding row %d: %w", rowCount+1, err)
@@ -709,16 +718,14 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 	}
 	if err := rows.Err(); err != nil && !stopped {
 		if p.readLimitHit(err, hits) {
-			return nil, proxy.ErrResultTooLarge
+			return nil, tooLarge
 		}
 		return nil, fmt.Errorf("row iteration error: %w", p.explainReadOnly(err))
 	}
 	// Closing the rows reads what is left of the reply. When that is over the limit
 	// the connection ends, and with it a CALL that is still making changes.
-	if !readOnly && p.dbType == "mysql" && !mysqlReads[firstWord(query, false)] {
-		if p.readLimitHit(rows.Close(), hits) {
-			return nil, errCutOff
-		}
+	if tooLarge == errCutOff && p.readLimitHit(rows.Close(), hits) {
+		return nil, errCutOff
 	}
 
 	if rowCount == 0 {
@@ -741,7 +748,7 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 }
 
 // errCutOff is for a statement that may have changed something before it was stopped.
-var errCutOff = fmt.Errorf("the statement was stopped and may have finished only in part: %w", proxy.ErrResultTooLarge)
+var errCutOff = fmt.Errorf("the statement was stopped, but some or all of its changes may have been saved: %w", proxy.ErrResultTooLarge)
 
 // readLimitHit reports whether err, from a query that began when limitHits was hits,
 // comes from a reply over the limit. The MySQL and SQL Server drivers hide the

@@ -8,7 +8,8 @@ import (
 // CappedConn fails a read once the reply to one request passes Limit bytes. It is
 // for a driver that holds a whole reply, or a large part of one, in memory before
 // it returns any of it. The driver's pool drops the connection after the failed
-// read. It embeds a TCPConn because go-redis looks for its SyscallConn.
+// read. The limit is checked before each read, so a reply can pass it by up to one
+// read buffer. It embeds a TCPConn because go-redis looks for its SyscallConn.
 type CappedConn struct {
 	*net.TCPConn
 	Limit int64

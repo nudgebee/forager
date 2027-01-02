@@ -13,11 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by default discarded it anyway. The size is that of the JSON sent back, in which a binary value
   can take up to six times its own size. A ClickHouse query also fails when the server sends more
   than 64 MiB for it, even if `max_rows` would keep less: add a `LIMIT` or select fewer columns.
-  MySQL and SQL Server connections have the same 64 MiB limit. A MySQL `CALL` or other change that
-  sends more is stopped, and the error says that it may have finished only in part.
+  MySQL and SQL Server connections have the same 64 MiB limit. A change whose result is over a
+  limit is stopped and reported as failed, and the error says that some or all of its changes may
+  have been saved.
 - A `read_only` query that reaches `max_rows` now returns at once. Before, the reply waited until
   the database had sent all the remaining rows.
 - A database driver that crashes on a query now fails that query, not the whole forager.
+- Testing a database or Redis connection now stops soon after the caller gives up, even if the
+  server never answers.
 - A query result with a value JSON cannot hold, such as `NaN`, now fails with an error. Before, it
   came back as an empty reply marked successful.
 - Database and Redis datasources can no longer connect to cloud metadata or link-local addresses,
