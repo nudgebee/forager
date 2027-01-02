@@ -112,7 +112,7 @@ func listen(t *testing.T, handle func(net.Conn)) (int, <-chan struct{}) {
 			default:
 			}
 			go func() {
-				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				_ = c.SetDeadline(time.Now().Add(time.Minute)) // 64 MiB takes a while with -race
 				handle(c)
 				_ = c.Close()
 			}()

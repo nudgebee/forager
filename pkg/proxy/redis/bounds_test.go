@@ -54,8 +54,13 @@ func serve(c net.Conn) {
 			args[i] = line()
 		}
 		if strings.EqualFold(args[0], "get") {
-			mib, _ := strconv.Atoi(args[1])
-			_, _ = fmt.Fprintf(c, "$%d\r\n%s\r\n", mib<<20, strings.Repeat("x", mib<<20))
+			mib, binary := strings.CutSuffix(args[1], "binary")
+			fill := "x"
+			if binary {
+				fill = "\x00"
+			}
+			n, _ := strconv.Atoi(mib)
+			_, _ = fmt.Fprintf(c, "$%d\r\n%s\r\n", n<<20, strings.Repeat(fill, n<<20))
 			continue
 		}
 		if strings.EqualFold(args[0], "hello") {
@@ -73,11 +78,12 @@ func TestProxy_Command_ReplyTooLarge(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = p.Close() })
 
-	// Twice 20 MiB: the limit is for each reply, not for the connection.
+	// Twice 20 MiB: the limit is for each reply, not for the connection. A zero byte
+	// is six bytes of JSON.
 	for i, c := range []struct {
 		mib      string
 		tooLarge bool
-	}{{"20", false}, {"20", false}, {"40", true}, {"1", false}} {
+	}{{"20", false}, {"20", false}, {"40", true}, {"1", false}, {"8binary", true}, {"4binary", false}} {
 		_, err := p.HandleRequest(context.Background(), &proxy.ActionRequest{
 			Action: "redis_command", Params: map[string]any{"command": "GET", "args": []any{c.mib}},
 		})

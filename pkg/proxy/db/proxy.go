@@ -691,13 +691,13 @@ func (p *Proxy) handleQuery(ctx context.Context, pool *sql.DB, req *proxy.Action
 			return nil, fmt.Errorf("scanning row: %w", err)
 		}
 		textifyRow(scanBuf, typeNames)
-		row, err := json.Marshal(scanBuf)
-		if err != nil {
-			return nil, fmt.Errorf("encoding row %d: %w", rowCount+1, err)
-		}
-		if out.Len()+len(row) > proxy.MaxResultBytes {
+		row, err := proxy.EncodeResult(scanBuf)
+		if errors.Is(err, proxy.ErrResultTooLarge) || out.Len()+len(row) > proxy.MaxResultBytes {
 			cancel() // as above
 			return nil, proxy.ErrResultTooLarge
+		}
+		if err != nil {
+			return nil, fmt.Errorf("encoding row %d: %w", rowCount+1, err)
 		}
 		if rowCount == 0 {
 			out.WriteByte('[')
